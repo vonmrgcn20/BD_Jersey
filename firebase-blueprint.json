@@ -1,0 +1,318 @@
+{
+  "entities": {
+    "Order": {
+      "title": "Order",
+      "description": "Admin-only full jersey order and payment audit row for Siglakas 2027 (includes optional contactEmail PII).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the admin who owns this workspace record.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "seq": { "type": "number" },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Volleyball - Women",
+            "Volleyball - Men",
+            "Basketball - Men",
+            "Table Tennis - Men",
+            "Table Tennis - Women",
+            "Badminton - Men",
+            "Badminton - Women",
+            "Chess - Men",
+            "Chess - Women",
+            "Magpapasabay / Others"
+          ],
+          "maxLength": 64
+        },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "jerseyNumber": { "type": "string", "maxLength": 16 },
+        "isCaptain": { "type": "boolean" },
+        "isFaculty": { "type": "boolean" },
+        "orderDetails": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "qty": { "type": "number" },
+        "hasSiglakasFee": { "type": "boolean" },
+        "amountPaid": { "type": "number" },
+        "datePaid": { "type": "string", "maxLength": 64 },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["", "CASH", "BANK", "GCASH", "OTHER"],
+          "maxLength": 16
+        },
+        "transferredStatus": { "type": "string", "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "source": {
+          "type": "string",
+          "enum": ["master_csv", "fillup_sheet", "manual", "pasabay"],
+          "maxLength": 24
+        },
+        "isSyncedFromFillUp": { "type": "boolean" },
+        "auditFlag": { "type": "string", "maxLength": 240 },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "seq", "category", "fullName", "jerseyNumber",
+        "isCaptain", "isFaculty", "orderDetails", "qty", "hasSiglakasFee",
+        "amountPaid", "datePaid", "paymentMethod", "transferredStatus",
+        "notes", "source", "isSyncedFromFillUp", "auditFlag", "contactEmail",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "PublicTallyRow": {
+      "title": "PublicTallyRow",
+      "description": "Public read-only transparency mirror of an order with zero PII fields (no email/phone). Writable strictly by Admin.",
+      "type": "object",
+      "properties": {
+        "seq": { "type": "number" },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Volleyball - Women",
+            "Volleyball - Men",
+            "Basketball - Men",
+            "Table Tennis - Men",
+            "Table Tennis - Women",
+            "Badminton - Men",
+            "Badminton - Women",
+            "Chess - Men",
+            "Chess - Women",
+            "Magpapasabay / Others"
+          ],
+          "maxLength": 64
+        },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "jerseyNumber": { "type": "string", "maxLength": 16 },
+        "isCaptain": { "type": "boolean" },
+        "isFaculty": { "type": "boolean" },
+        "orderDetails": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "qty": { "type": "number" },
+        "hasSiglakasFee": { "type": "boolean" },
+        "amountPaid": { "type": "number" },
+        "datePaid": { "type": "string", "maxLength": 64 },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["", "CASH", "BANK", "GCASH", "OTHER"],
+          "maxLength": 16
+        },
+        "transferredStatus": { "type": "string", "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "source": {
+          "type": "string",
+          "enum": ["master_csv", "fillup_sheet", "manual", "pasabay"],
+          "maxLength": 24
+        },
+        "isSyncedFromFillUp": { "type": "boolean" },
+        "auditFlag": { "type": "string", "maxLength": 240 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "seq", "category", "fullName", "jerseyNumber",
+        "isCaptain", "isFaculty", "orderDetails", "qty", "hasSiglakasFee",
+        "amountPaid", "datePaid", "paymentMethod", "transferredStatus",
+        "notes", "source", "isSyncedFromFillUp", "auditFlag", "updatedAt"
+      ]
+    },
+    "PaymentProof": {
+      "title": "PaymentProof",
+      "description": "Payment receipt submitted by a Google-signed-in player for admin verification. Contains email PII; readable only by submitter or admin.",
+      "type": "object",
+      "properties": {
+        "submitterUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "submitterGoogleEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "surname": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "firstName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "paidForNote": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "amountSubmitted": { "type": "number" },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["GCASH", "BANK", "CASH", "OTHER"],
+          "maxLength": 16
+        },
+        "referenceNo": { "type": "string", "maxLength": 80 },
+        "paidDateTime": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "receiptDataUrl": { "type": "string", "minLength": 30, "maxLength": 350000 },
+        "status": {
+          "type": "string",
+          "enum": ["Pending Review", "Approved", "Rejected"],
+          "maxLength": 24
+        },
+        "adminNote": { "type": "string", "maxLength": 300 },
+        "matchedOrderId": { "type": "string", "maxLength": 128 },
+        "uploadedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "submitterUid", "submitterGoogleEmail", "surname", "firstName",
+        "email", "paidForNote", "amountSubmitted", "paymentMethod",
+        "referenceNo", "paidDateTime", "receiptDataUrl", "status",
+        "adminNote", "matchedOrderId", "uploadedAt", "updatedAt"
+      ]
+    },
+    "ReminderLog": {
+      "title": "ReminderLog",
+      "description": "Audit log of a payment reminder sent or copied for a pending balance.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderIds": { "type": "array" },
+        "recipientName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 80 },
+        "balanceAtSend": { "type": "number" },
+        "channel": {
+          "type": "string",
+          "enum": ["gc_copy", "direct_copy", "email", "messenger"],
+          "maxLength": 24
+        },
+        "templateKey": {
+          "type": "string",
+          "enum": ["taglish", "formal", "short"],
+          "maxLength": 24
+        },
+        "messagePreview": { "type": "string", "maxLength": 1000 },
+        "sentAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "orderIds", "recipientName", "category",
+        "balanceAtSend", "channel", "templateKey", "messagePreview", "sentAt"
+      ]
+    },
+    "Settings": {
+      "title": "Settings",
+      "description": "Pricing and reminder configuration for a Siglakas jersey tally workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jerseyPrice": { "type": "number" },
+        "siglakasFee": { "type": "number" },
+        "eventTitle": { "type": "string", "maxLength": 120 },
+        "paymentInstructions": { "type": "string", "maxLength": 600 },
+        "defaultTemplateKey": {
+          "type": "string",
+          "enum": ["taglish", "formal", "short"],
+          "maxLength": 24
+        },
+        "customTemplate": { "type": "string", "maxLength": 1000 },
+        "seedCompleted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "jerseyPrice", "siglakasFee", "eventTitle",
+        "paymentInstructions", "defaultTemplateKey", "customTemplate",
+        "seedCompleted", "updatedAt"
+      ]
+    },
+    "PublicAsset": {
+      "title": "PublicAsset",
+      "description": "Admin-managed public display asset (e.g., GCash payment QR image and label).",
+      "type": "object",
+      "properties": {
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "dataUrl": { "type": "string", "minLength": 30, "maxLength": 350000 },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["label", "dataUrl", "updatedBy", "updatedAt"]
+    },
+    "SheetBackupConfig": {
+      "title": "SheetBackupConfig",
+      "description": "Admin-only linked Google Sheet URLs, tab names, and one-way backup sync preferences (no OAuth tokens stored).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fillUpUrl": { "type": "string", "maxLength": 400 },
+        "fillUpSpreadsheetId": { "type": "string", "maxLength": 128 },
+        "fillUpTab": { "type": "string", "maxLength": 120 },
+        "fillUpCategory": {
+          "type": "string",
+          "enum": [
+            "Volleyball - Women",
+            "Volleyball - Men",
+            "Basketball - Men",
+            "Table Tennis - Men",
+            "Table Tennis - Women",
+            "Badminton - Men",
+            "Badminton - Women",
+            "Chess - Men",
+            "Chess - Women",
+            "Magpapasabay / Others"
+          ],
+          "maxLength": 64
+        },
+        "tallyUrl": { "type": "string", "maxLength": 400 },
+        "tallySpreadsheetId": { "type": "string", "maxLength": 128 },
+        "tallyTab": { "type": "string", "maxLength": 120 },
+        "lastFillUpSync": { "type": "string", "maxLength": 64 },
+        "lastTallySync": { "type": "string", "maxLength": 64 },
+        "autoSyncEnabled": { "type": "boolean" },
+        "dismissedFillUpNames": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "fillUpUrl", "fillUpSpreadsheetId", "fillUpTab",
+        "fillUpCategory", "tallyUrl", "tallySpreadsheetId", "tallyTab",
+        "lastFillUpSync", "lastTallySync", "autoSyncEnabled",
+        "dismissedFillUpNames", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Admin-only full jersey order and payment audit records (contains contactEmail PII)."
+    },
+    "/publicTally/{orderId}": {
+      "schema": { "$ref": "#/entities/PublicTallyRow" },
+      "description": "Public transparent read-only jersey payment tally mirror (zero PII)."
+    },
+    "/paymentProofs/{proofId}": {
+      "schema": { "$ref": "#/entities/PaymentProof" },
+      "description": "Google-authenticated player payment receipt uploads awaiting admin review."
+    },
+    "/reminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/ReminderLog" },
+      "description": "Admin-only history of payment reminders sent or copied."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/Settings" },
+      "description": "Public-readable pricing and payment instructions; writable only by Admin."
+    },
+    "/publicAssets/{assetId}": {
+      "schema": { "$ref": "#/entities/PublicAsset" },
+      "description": "Public-readable GCash QR image managed solely by Admin."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/Settings" },
+      "description": "Server-managed admin allowlist."
+    },
+    "/adminConfigs/{configId}": {
+      "schema": { "$ref": "#/entities/SheetBackupConfig" },
+      "description": "Admin-only Google Sheets backup sync configuration persisted per organizer account (no secrets or tokens)."
+    }
+  }
+}

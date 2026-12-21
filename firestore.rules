@@ -1,0 +1,449 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'jesummargacinio@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(ownerId) {
+      return isSignedIn() && request.auth.uid == ownerId;
+    }
+
+    function isValidCategory(cat) {
+      return cat in [
+        'Volleyball - Women',
+        'Volleyball - Men',
+        'Basketball - Men',
+        'Table Tennis - Men',
+        'Table Tennis - Women',
+        'Badminton - Men',
+        'Badminton - Women',
+        'Chess - Men',
+        'Chess - Women',
+        'Magpapasabay / Others'
+      ];
+    }
+
+    function isValidPaymentMethod(method) {
+      return method in ['', 'CASH', 'BANK', 'GCASH', 'OTHER'];
+    }
+
+    function isValidProofMethod(method) {
+      return method in ['GCASH', 'BANK', 'CASH', 'OTHER'];
+    }
+
+    function isValidProofStatus(status) {
+      return status in ['Pending Review', 'Approved', 'Rejected'];
+    }
+
+    function isValidSource(src) {
+      return src in ['master_csv', 'fillup_sheet', 'manual', 'pasabay'];
+    }
+
+    function isValidChannel(ch) {
+      return ch in ['gc_copy', 'direct_copy', 'email', 'messenger'];
+    }
+
+    function isValidTemplateKey(tpl) {
+      return tpl in ['taglish', 'formal', 'short'];
+    }
+
+    function isValidImageDataUrl(val) {
+      return val is string
+        && val.size() >= 30
+        && val.size() <= 350000
+        && val.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$');
+    }
+
+    // --- Validation Blueprints ---
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+        'ownerId', 'seq', 'category', 'fullName', 'jerseyNumber',
+        'isCaptain', 'isFaculty', 'orderDetails', 'qty', 'hasSiglakasFee',
+        'amountPaid', 'datePaid', 'paymentMethod', 'transferredStatus',
+        'notes', 'source', 'isSyncedFromFillUp', 'auditFlag', 'contactEmail',
+        'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerId', 'seq', 'category', 'fullName', 'jerseyNumber',
+        'isCaptain', 'isFaculty', 'orderDetails', 'qty', 'hasSiglakasFee',
+        'amountPaid', 'datePaid', 'paymentMethod', 'transferredStatus',
+        'notes', 'source', 'isSyncedFromFillUp', 'auditFlag', 'contactEmail',
+        'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.seq is number && data.seq >= 1 && data.seq <= 10000
+      && data.category is string && data.category.size() <= 64 && isValidCategory(data.category)
+      && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 160
+      && data.jerseyNumber is string && data.jerseyNumber.size() <= 16
+      && data.isCaptain is bool
+      && data.isFaculty is bool
+      && data.orderDetails is string && data.orderDetails.size() >= 1 && data.orderDetails.size() <= 300
+      && data.qty is number && data.qty >= 0 && data.qty <= 50
+      && data.hasSiglakasFee is bool
+      && data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= 100000
+      && data.datePaid is string && data.datePaid.size() <= 64
+      && data.paymentMethod is string && data.paymentMethod.size() <= 16 && isValidPaymentMethod(data.paymentMethod)
+      && data.transferredStatus is string && data.transferredStatus.size() <= 64
+      && data.notes is string && data.notes.size() <= 500
+      && data.source is string && data.source.size() <= 24 && isValidSource(data.source)
+      && data.isSyncedFromFillUp is bool
+      && data.auditFlag is string && data.auditFlag.size() <= 240
+      && data.contactEmail is string && data.contactEmail.size() <= 160
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicTallyRow(data) {
+      return data.keys().hasAll([
+        'seq', 'category', 'fullName', 'jerseyNumber',
+        'isCaptain', 'isFaculty', 'orderDetails', 'qty', 'hasSiglakasFee',
+        'amountPaid', 'datePaid', 'paymentMethod', 'transferredStatus',
+        'notes', 'source', 'isSyncedFromFillUp', 'auditFlag', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'seq', 'category', 'fullName', 'jerseyNumber',
+        'isCaptain', 'isFaculty', 'orderDetails', 'qty', 'hasSiglakasFee',
+        'amountPaid', 'datePaid', 'paymentMethod', 'transferredStatus',
+        'notes', 'source', 'isSyncedFromFillUp', 'auditFlag', 'updatedAt'
+      ])
+      && data.seq is number && data.seq >= 1 && data.seq <= 10000
+      && data.category is string && data.category.size() <= 64 && isValidCategory(data.category)
+      && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 160
+      && data.jerseyNumber is string && data.jerseyNumber.size() <= 16
+      && data.isCaptain is bool
+      && data.isFaculty is bool
+      && data.orderDetails is string && data.orderDetails.size() >= 1 && data.orderDetails.size() <= 300
+      && data.qty is number && data.qty >= 0 && data.qty <= 50
+      && data.hasSiglakasFee is bool
+      && data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= 100000
+      && data.datePaid is string && data.datePaid.size() <= 64
+      && data.paymentMethod is string && data.paymentMethod.size() <= 16 && isValidPaymentMethod(data.paymentMethod)
+      && data.transferredStatus is string && data.transferredStatus.size() <= 64
+      && data.notes is string && data.notes.size() <= 500
+      && data.source is string && data.source.size() <= 24 && isValidSource(data.source)
+      && data.isSyncedFromFillUp is bool
+      && data.auditFlag is string && data.auditFlag.size() <= 240
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentProof(data) {
+      return data.keys().hasAll([
+        'submitterUid', 'submitterGoogleEmail', 'surname', 'firstName',
+        'email', 'paidForNote', 'amountSubmitted', 'paymentMethod',
+        'referenceNo', 'paidDateTime', 'receiptDataUrl', 'status',
+        'adminNote', 'matchedOrderId', 'uploadedAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'submitterUid', 'submitterGoogleEmail', 'surname', 'firstName',
+        'email', 'paidForNote', 'amountSubmitted', 'paymentMethod',
+        'referenceNo', 'paidDateTime', 'receiptDataUrl', 'status',
+        'adminNote', 'matchedOrderId', 'uploadedAt', 'updatedAt'
+      ])
+      && isValidId(data.submitterUid)
+      && data.submitterGoogleEmail is string && data.submitterGoogleEmail.size() >= 3 && data.submitterGoogleEmail.size() <= 160
+      && data.surname is string && data.surname.size() >= 1 && data.surname.size() <= 80
+      && data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 80
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+      && data.paidForNote is string && data.paidForNote.size() >= 1 && data.paidForNote.size() <= 400
+      && data.amountSubmitted is number && data.amountSubmitted > 0 && data.amountSubmitted <= 100000
+      && data.paymentMethod is string && data.paymentMethod.size() <= 16 && isValidProofMethod(data.paymentMethod)
+      && data.referenceNo is string && data.referenceNo.size() <= 80
+      && data.paidDateTime is string && data.paidDateTime.size() >= 1 && data.paidDateTime.size() <= 64
+      && isValidImageDataUrl(data.receiptDataUrl)
+      && data.status is string && data.status.size() <= 24 && isValidProofStatus(data.status)
+      && data.adminNote is string && data.adminNote.size() <= 300
+      && data.matchedOrderId is string && data.matchedOrderId.size() <= 128
+      && data.uploadedAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidReminderLog(data) {
+      return data.keys().hasAll([
+        'ownerId', 'orderIds', 'recipientName', 'category',
+        'balanceAtSend', 'channel', 'templateKey', 'messagePreview', 'sentAt'
+      ]) && data.keys().hasOnly([
+        'ownerId', 'orderIds', 'recipientName', 'category',
+        'balanceAtSend', 'channel', 'templateKey', 'messagePreview', 'sentAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.orderIds is list && data.orderIds.size() >= 1 && data.orderIds.size() <= 20 && data.orderIds[0] is string
+      && data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 160
+      && data.category is string && data.category.size() <= 80
+      && data.balanceAtSend is number && data.balanceAtSend >= 0 && data.balanceAtSend <= 100000
+      && data.channel is string && data.channel.size() <= 24 && isValidChannel(data.channel)
+      && data.templateKey is string && data.templateKey.size() <= 24 && isValidTemplateKey(data.templateKey)
+      && data.messagePreview is string && data.messagePreview.size() <= 1000
+      && data.sentAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll([
+        'ownerId', 'jerseyPrice', 'siglakasFee', 'eventTitle',
+        'paymentInstructions', 'defaultTemplateKey', 'customTemplate',
+        'seedCompleted', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerId', 'jerseyPrice', 'siglakasFee', 'eventTitle',
+        'paymentInstructions', 'defaultTemplateKey', 'customTemplate',
+        'seedCompleted', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.jerseyPrice is number && data.jerseyPrice >= 1 && data.jerseyPrice <= 10000
+      && data.siglakasFee is number && data.siglakasFee >= 0 && data.siglakasFee <= 5000
+      && data.eventTitle is string && data.eventTitle.size() >= 1 && data.eventTitle.size() <= 120
+      && data.paymentInstructions is string && data.paymentInstructions.size() <= 600
+      && data.defaultTemplateKey is string && data.defaultTemplateKey.size() <= 24 && isValidTemplateKey(data.defaultTemplateKey)
+      && data.customTemplate is string && data.customTemplate.size() <= 1000
+      && data.seedCompleted is bool
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicAsset(data) {
+      return data.keys().hasAll(['label', 'dataUrl', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['label', 'dataUrl', 'updatedBy', 'updatedAt'])
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 120
+        && isValidImageDataUrl(data.dataUrl)
+        && isValidId(data.updatedBy)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSheetBackupConfig(data) {
+      return data.keys().hasAll([
+        'ownerId', 'fillUpUrl', 'fillUpSpreadsheetId', 'fillUpTab',
+        'fillUpCategory', 'tallyUrl', 'tallySpreadsheetId', 'tallyTab',
+        'lastFillUpSync', 'lastTallySync', 'autoSyncEnabled',
+        'dismissedFillUpNames', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerId', 'fillUpUrl', 'fillUpSpreadsheetId', 'fillUpTab',
+        'fillUpCategory', 'tallyUrl', 'tallySpreadsheetId', 'tallyTab',
+        'lastFillUpSync', 'lastTallySync', 'autoSyncEnabled',
+        'dismissedFillUpNames', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.fillUpUrl is string && data.fillUpUrl.size() <= 400
+      && data.fillUpSpreadsheetId is string && data.fillUpSpreadsheetId.size() <= 128
+      && data.fillUpTab is string && data.fillUpTab.size() <= 120
+      && data.fillUpCategory is string && data.fillUpCategory.size() <= 64 && isValidCategory(data.fillUpCategory)
+      && data.tallyUrl is string && data.tallyUrl.size() <= 400
+      && data.tallySpreadsheetId is string && data.tallySpreadsheetId.size() <= 128
+      && data.tallyTab is string && data.tallyTab.size() <= 120
+      && data.lastFillUpSync is string && data.lastFillUpSync.size() <= 64
+      && data.lastTallySync is string && data.lastTallySync.size() <= 64
+      && data.autoSyncEnabled is bool
+      && data.dismissedFillUpNames is list && data.dismissedFillUpNames.size() <= 100
+      && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Server-managed admin roster
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // Admin-only full orders (contains optional contactEmail PII)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'category', 'fullName', 'jerseyNumber', 'isCaptain', 'isFaculty',
+          'orderDetails', 'qty', 'hasSiglakasFee', 'amountPaid', 'datePaid',
+          'paymentMethod', 'transferredStatus', 'notes', 'isSyncedFromFillUp',
+          'auditFlag', 'contactEmail', 'seq', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    // Public read-only transparency mirror (NO PII fields). Strictly admin-writable.
+    match /publicTally/{orderId} {
+      allow get: if isValidId(orderId);
+      allow list: if true;
+
+      allow create: if isAdmin()
+        && isValidId(orderId)
+        && isValidPublicTallyRow(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(orderId)
+        && isValidPublicTallyRow(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'seq', 'category', 'fullName', 'jerseyNumber', 'isCaptain', 'isFaculty',
+          'orderDetails', 'qty', 'hasSiglakasFee', 'amountPaid', 'datePaid',
+          'paymentMethod', 'transferredStatus', 'notes', 'source',
+          'isSyncedFromFillUp', 'auditFlag', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    // Player payment receipt uploads (contains email PII; submitter sees own, admin sees all)
+    match /paymentProofs/{proofId} {
+      allow get: if isSignedIn() && isValidId(proofId) && (isAdmin() || existing().submitterUid == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || existing().submitterUid == request.auth.uid);
+
+      allow create: if isVerified()
+        && isValidId(proofId)
+        && isValidPaymentProof(incoming())
+        && incoming().submitterUid == request.auth.uid
+        && incoming().submitterGoogleEmail == request.auth.token.email
+        && incoming().status == 'Pending Review'
+        && incoming().adminNote == ''
+        && incoming().matchedOrderId == ''
+        && incoming().uploadedAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(proofId)
+        && isValidPaymentProof(incoming())
+        && incoming().submitterUid == existing().submitterUid
+        && incoming().submitterGoogleEmail == existing().submitterGoogleEmail
+        && incoming().uploadedAt == existing().uploadedAt
+        && incoming().receiptDataUrl == existing().receiptDataUrl
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'adminNote', 'matchedOrderId', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified()
+        && isValidId(proofId)
+        && (isAdmin() || (existing().submitterUid == request.auth.uid && existing().status == 'Pending Review'));
+    }
+
+    // Admin-only reminder audit trail
+    match /reminders/{reminderId} {
+      allow get: if isValidId(reminderId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(reminderId)
+        && isValidReminderLog(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().sentAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isAdmin() && isValidId(reminderId);
+    }
+
+    // Event pricing and payment instructions (singleton readable by everyone, writable strictly by admin)
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && (settingId == 'siglakas_2027' || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(settingId)
+        && isValidSettings(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().updatedAt == request.time
+        && settingId == 'siglakas_2027';
+
+      allow update: if isAdmin()
+        && isValidId(settingId)
+        && isValidSettings(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'jerseyPrice', 'siglakasFee', 'eventTitle', 'paymentInstructions',
+          'defaultTemplateKey', 'customTemplate', 'seedCompleted', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // Admin-managed public assets (e.g., GCash QR code image)
+    match /publicAssets/{assetId} {
+      allow get: if isValidId(assetId) && assetId == 'gcash_qr';
+      allow list: if false;
+
+      allow create: if isAdmin()
+        && isValidId(assetId)
+        && assetId == 'gcash_qr'
+        && isValidPublicAsset(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(assetId)
+        && assetId == 'gcash_qr'
+        && isValidPublicAsset(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'label', 'dataUrl', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(assetId) && assetId == 'gcash_qr';
+    }
+
+    // Admin-only Google Sheets backup configuration (NO OAuth tokens stored)
+    match /adminConfigs/{configId} {
+      allow get: if isAdmin() && isValidId(configId) && configId == 'sheets_backup';
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(configId)
+        && configId == 'sheets_backup'
+        && isValidSheetBackupConfig(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(configId)
+        && configId == 'sheets_backup'
+        && isValidSheetBackupConfig(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fillUpUrl', 'fillUpSpreadsheetId', 'fillUpTab', 'fillUpCategory',
+          'tallyUrl', 'tallySpreadsheetId', 'tallyTab',
+          'lastFillUpSync', 'lastTallySync', 'autoSyncEnabled',
+          'dismissedFillUpNames', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(configId) && configId == 'sheets_backup';
+    }
+  }
+}
