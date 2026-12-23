@@ -170,6 +170,58 @@ export interface OrderReceipt {
   createdAtMs: number;
 }
 
+export interface OrderPaymentEntry {
+  id: string;
+  ownerId: string;
+  orderId: string;
+  amount: number;
+  paymentMethod: PaymentProofMethod;
+  datePaid: string;
+  notes: string;
+  referenceNo: string;
+  proofId: string;
+  createdAtMs: number;
+}
+
+export type MoneyTransferType =
+  | 'cashout'
+  | 'transfer'
+  | 'supplier_payment'
+  | 'expense';
+
+export interface MoneyTransfer {
+  id: string;
+  ownerId: string;
+  transferType: MoneyTransferType;
+  amount: number;
+  fromAccount: string;
+  toDestination: string;
+  dateLabel: string;
+  notes: string;
+  createdAtMs: number;
+}
+
+export interface SupplierRosterItem {
+  seq: number;
+  category: OrderCategory;
+  fullName: string;
+  jerseyNumber: string;
+  isCaptain: boolean;
+  isFaculty: boolean;
+  orderDetails: string;
+  qty: number;
+}
+
+export interface SupplierShare {
+  code: string;
+  ownerId: string;
+  label: string;
+  eventTitle: string;
+  enabled: boolean;
+  items: SupplierRosterItem[];
+  updatedAtMs: number;
+}
+
 export const FIELD_LIMITS = {
   fullName: 160,
   surname: 80,
@@ -193,5 +245,6 @@ export const FIELD_LIMITS = {
   messagePreview: 1000,
   maxQty: 50,
   maxAmount: 100000,
+  maxTransferAmount: 1000000,
   maxOrderIdsPerReminder: 20,
 } as const;

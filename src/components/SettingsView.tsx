@@ -1,14 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, QrCode, Trash2, Upload } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Eye,
+  QrCode,
+  RefreshCw,
+  Shirt,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import {
   ComputedOrder,
   FIELD_LIMITS,
   PublicAsset,
   ReminderTemplateKey,
   SummaryStats,
+  SupplierShare,
   WorkspaceSettings,
 } from '../types';
-import { OrderInput } from '../hooks/useTallyStore';
+import { OrderInput, generateSupplierCode } from '../hooks/useTallyStore';
 import {
   GoogleSheetsSyncPanel,
   LinkedSheetConfig,
@@ -35,6 +45,15 @@ interface SettingsViewProps {
   onSyncAllPublicTally: () => Promise<number>;
   onSaveGcashQr: (label: string, dataUrl: string) => Promise<void>;
   onRemoveGcashQr: () => Promise<void>;
+  supplierShare: SupplierShare | null;
+  onSaveSupplierShare: (params: {
+    code: string;
+    label: string;
+    enabled: boolean;
+    previousCode?: string;
+  }) => Promise<string>;
+  onRevokeSupplierShare: (code: string) => Promise<void>;
+  onPreviewSupplierView: () => void;
   onUpdateSettings: (
     patch: Partial<Omit<WorkspaceSettings, 'ownerId' | 'updatedAtMs'>>
   ) => Promise<void>;
@@ -59,10 +78,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSyncAllPublicTally,
   onSaveGcashQr,
   onRemoveGcashQr,
+  supplierShare,
+  onSaveSupplierShare,
+  onRevokeSupplierShare,
+  onPreviewSupplierView,
   onUpdateSettings,
   onToast,
 }) => {
   const qrInputRef = useRef<HTMLInputElement>(null);
+
+  const [guestCode, setGuestCode] = useState(
+    () => supplierShare?.code || generateSupplierCode()
+  );
+  const [guestLabel, setGuestLabel] = useState(
+    () => supplierShare?.label || 'Jersey Supplier Guest'
+  );
+  const [savingGuest, setSavingGuest] = useState(false);
+  const [confirmRevokeGuest, setConfirmRevokeGuest] = useState(false);
 
   const [eventTitle, setEventTitle] = useState(settings.eventTitle);
   const [jerseyPrice, setJerseyPrice] = useState(String(settings.jerseyPrice));
@@ -89,6 +121,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   useEffect(() => {
     if (gcashQr?.label) setQrLabel(gcashQr.label);
   }, [gcashQr?.label]);
+
+  useEffect(() => {
+    if (supplierShare) {
+      setGuestCode(supplierShare.code);
+      setGuestLabel(supplierShare.label);
+    }
+  }, [supplierShare?.code, supplierShare?.label]);
 
   const handleSavePricing = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -271,6 +310,188 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 : 'Upload GCash QR Image'}
             </button>
           </div>
+        </div>
+      </div>
+
+      {/* Jersey Maker Guest Access (Zero Prices) */}
+      <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-slate-100 pb-3">
+          <div className="flex items-start gap-2.5">
+            <Shirt className="w-5 h-5 text-slate-900 shrink-0 mt-0.5" />
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Jersey Maker Guest Access (Pagawaan ng Jersey)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Share a private read-only list containing only names, jersey numbers, shirt types, and sizes — zero prices, balances, payments, or emails.
+              </p>
+            </div>
+          </div>
+          <span
+            className={`text-xs font-medium whitespace-nowrap shrink-0 ${
+              supplierShare?.enabled ? 'text-emerald-700' : 'text-slate-400'
+            }`}
+          >
+            {supplierShare?.enabled ? 'Guest Link Active' : 'Not Active'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label
+              htmlFor="guest-label"
+              className="block text-xs font-medium text-slate-700 mb-1"
+            >
+              Guest Label
+            </label>
+            <input
+              id="guest-label"
+              type="text"
+              value={guestLabel}
+              onChange={(e) => setGuestLabel(e.target.value)}
+              maxLength={100}
+              placeholder="Jersey Supplier Guest"
+              className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-md"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="guest-code"
+              className="block text-xs font-medium text-slate-700 mb-1"
+            >
+              Guest Access Code (min 6 chars)
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="guest-code"
+                type="text"
+                value={guestCode}
+                onChange={(e) =>
+                  setGuestCode(
+                    e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, '')
+                  )
+                }
+                maxLength={64}
+                placeholder="jersey-xxxxxx"
+                className="flex-1 min-w-0 h-9 px-3 text-xs font-mono bg-[#F7F8FA] border border-slate-300 rounded-md"
+              />
+              <button
+                type="button"
+                onClick={() => setGuestCode(generateSupplierCode())}
+                className="inline-flex items-center gap-1 h-9 px-2.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer shrink-0"
+                title="Generate new random code"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                New
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {supplierShare?.enabled && (
+          <div className="bg-[#F7F8FA] border border-slate-200 rounded-md px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-mono text-slate-700 truncate">
+              {`${window.location.origin}/?guest=${supplierShare.code}`}
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(
+                      `${window.location.origin}/?guest=${supplierShare.code}`
+                    );
+                    onToast('Copied guest link for jersey maker');
+                  } catch {
+                    onToast('Copy the link shown above');
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer"
+              >
+                <Copy className="w-3 h-3" />
+                Copy Link
+              </button>
+              <button
+                type="button"
+                onClick={onPreviewSupplierView}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer"
+              >
+                <Eye className="w-3 h-3" />
+                Preview
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div>
+            {supplierShare &&
+              (confirmRevokeGuest ? (
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-red-700">Disable guest link?</span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onRevokeSupplierShare(supplierShare.code);
+                      setConfirmRevokeGuest(false);
+                      onToast('Guest link disabled and removed');
+                    }}
+                    className="font-semibold text-red-700 hover:underline cursor-pointer"
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRevokeGuest(false)}
+                    className="text-slate-500 hover:underline cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmRevokeGuest(true)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-red-600 hover:text-red-800 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Disable Guest Link
+                </button>
+              ))}
+          </div>
+
+          <button
+            type="button"
+            disabled={savingGuest || guestCode.trim().length < 6}
+            onClick={async () => {
+              setSavingGuest(true);
+              try {
+                await onSaveSupplierShare({
+                  code: guestCode,
+                  label: guestLabel.trim() || 'Jersey Supplier Guest',
+                  enabled: true,
+                  previousCode: supplierShare?.code,
+                });
+                onToast('Jersey maker guest link saved & synced (no prices)');
+              } catch (err) {
+                onToast(
+                  err instanceof Error
+                    ? err.message
+                    : 'Failed to save guest link'
+                );
+              } finally {
+                setSavingGuest(false);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 h-9 px-4 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md cursor-pointer disabled:opacity-50"
+          >
+            <Check className="w-3.5 h-3.5" />
+            {savingGuest
+              ? 'Saving...'
+              : supplierShare?.enabled
+              ? 'Update & Sync Guest Link'
+              : 'Enable Guest Link'}
+          </button>
         </div>
       </div>
 

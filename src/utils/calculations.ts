@@ -4,6 +4,7 @@ import {
   JerseyOrder,
   ORDER_CATEGORIES,
   OrderCategory,
+  OrderPaymentEntry,
   PaymentStatus,
   ReminderLog,
   SummaryStats,
@@ -117,7 +118,37 @@ export function computeOrder(
   };
 }
 
-export function computeSummary(orders: ComputedOrder[]): SummaryStats {
+export function formatPaymentSummaryLabel(
+  entries: OrderPaymentEntry[]
+): string {
+  if (entries.length === 0) return '';
+  if (entries.length === 1) {
+    const e = entries[0];
+    return `${e.datePaid ? `${e.datePaid} ` : ''}${e.paymentMethod}`.trim().slice(0, 64);
+  }
+  const byMode = new Map<string, number>();
+  for (const e of entries) {
+    byMode.set(e.paymentMethod, (byMode.get(e.paymentMethod) || 0) + e.amount);
+  }
+  if (byMode.size === 1) {
+    const latest = [...entries].sort((a, b) => a.createdAtMs - b.createdAtMs)[
+      entries.length - 1
+    ];
+    return `${entries.length}x ${latest.paymentMethod}${latest.datePaid ? ` (last ${latest.datePaid})` : ''}`.slice(
+      0,
+      64
+    );
+  }
+  const parts = Array.from(byMode.entries()).map(
+    ([mode, amt]) => `${mode} ${Math.round(amt * 100) / 100}`
+  );
+  return parts.join(' + ').slice(0, 64);
+}
+
+export function computeSummary(
+  orders: ComputedOrder[],
+  orderPayments?: OrderPaymentEntry[]
+): SummaryStats {
   const stats: SummaryStats = {
     totalRows: orders.length,
     totalJerseys: 0,
@@ -140,6 +171,15 @@ export function computeSummary(orders: ComputedOrder[]): SummaryStats {
     cashoutCount: 0,
   };
 
+  const paymentsByOrder = new Map<string, OrderPaymentEntry[]>();
+  if (orderPayments && orderPayments.length > 0) {
+    for (const p of orderPayments) {
+      const list = paymentsByOrder.get(p.orderId);
+      if (list) list.push(p);
+      else paymentsByOrder.set(p.orderId, [p]);
+    }
+  }
+
   for (const o of orders) {
     stats.totalJerseys += o.qty;
     stats.totalJerseyCost += o.jerseyCost;
@@ -148,10 +188,20 @@ export function computeSummary(orders: ComputedOrder[]): SummaryStats {
     stats.totalPaid += o.amountPaid;
     stats.totalBalance += o.balance;
 
-    if (o.paymentMethod === 'CASH') stats.cashPaid += o.amountPaid;
-    else if (o.paymentMethod === 'BANK') stats.bankPaid += o.amountPaid;
-    else if (o.paymentMethod === 'GCASH') stats.gcashPaid += o.amountPaid;
-    else if (o.amountPaid > 0) stats.otherPaid += o.amountPaid;
+    const entries = paymentsByOrder.get(o.id);
+    if (entries && entries.length > 0) {
+      for (const e of entries) {
+        if (e.paymentMethod === 'CASH') stats.cashPaid += e.amount;
+        else if (e.paymentMethod === 'BANK') stats.bankPaid += e.amount;
+        else if (e.paymentMethod === 'GCASH') stats.gcashPaid += e.amount;
+        else if (e.amount > 0) stats.otherPaid += e.amount;
+      }
+    } else {
+      if (o.paymentMethod === 'CASH') stats.cashPaid += o.amountPaid;
+      else if (o.paymentMethod === 'BANK') stats.bankPaid += o.amountPaid;
+      else if (o.paymentMethod === 'GCASH') stats.gcashPaid += o.amountPaid;
+      else if (o.amountPaid > 0) stats.otherPaid += o.amountPaid;
+    }
 
     if (o.status === 'Paid') stats.paidCount++;
     else if (o.status === 'Overpaid') stats.overpaidCount++;

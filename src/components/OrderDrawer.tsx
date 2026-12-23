@@ -6,6 +6,7 @@ import {
   Copy,
   ImagePlus,
   Plus,
+  Split,
   Trash2,
   X,
   ZoomIn,
@@ -15,12 +16,18 @@ import {
   FIELD_LIMITS,
   ORDER_CATEGORIES,
   OrderCategory,
+  OrderPaymentEntry,
   OrderReceipt,
   OrderReceiptSource,
   PaymentMethod,
   PaymentProof,
+  PaymentProofMethod,
 } from '../types';
-import { OrderInput, OrderReceiptInput } from '../hooks/useTallyStore';
+import {
+  OrderInput,
+  OrderPaymentInput,
+  OrderReceiptInput,
+} from '../hooks/useTallyStore';
 import {
   formatPHP,
   formatTodayShort,
@@ -56,6 +63,18 @@ interface OrderDrawerProps {
   ) => () => void;
   onAddReceipt?: (input: OrderReceiptInput) => Promise<void>;
   onDeleteReceipt?: (receiptId: string) => Promise<void>;
+  paymentEntries?: OrderPaymentEntry[];
+  onAddPayment?: (input: OrderPaymentInput) => Promise<void>;
+  onSplitPayment?: (
+    orderId: string,
+    parts: {
+      amount: number;
+      paymentMethod: PaymentProofMethod;
+      datePaid: string;
+      notes?: string;
+    }[]
+  ) => Promise<void>;
+  onDeletePayment?: (paymentId: string) => Promise<void>;
   onToast: (msg: string) => void;
 }
 
@@ -82,6 +101,10 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
   onSubscribeReceipts,
   onAddReceipt,
   onDeleteReceipt,
+  paymentEntries = [],
+  onAddPayment,
+  onSplitPayment,
+  onDeletePayment,
   onToast,
 }) => {
   const [category, setCategory] = useState<OrderCategory>('Magpapasabay / Others');
@@ -99,6 +122,27 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
   const [notes, setNotes] = useState('');
   const [contactEmail, setContactEmail] = useState('');
   const [addPaymentInput, setAddPaymentInput] = useState('');
+  const [addPaymentMode, setAddPaymentMode] =
+    useState<PaymentProofMethod>('GCASH');
+  const [addPaymentDate, setAddPaymentDate] = useState(() =>
+    formatTodayShort()
+  );
+  const [addPaymentNote, setAddPaymentNote] = useState('');
+  const [savingPayment, setSavingPayment] = useState(false);
+  const [confirmDeletePaymentId, setConfirmDeletePaymentId] = useState<
+    string | null
+  >(null);
+
+  // One-click split existing flat payment (e.g. ₱450 GCASH -> ₱225 CASH + ₱225 GCASH)
+  const [splitOpen, setSplitOpen] = useState(false);
+  const [splitAmt1, setSplitAmt1] = useState('');
+  const [splitMode1, setSplitMode1] = useState<PaymentProofMethod>('CASH');
+  const [splitDate1, setSplitDate1] = useState('Previous week');
+  const [splitAmt2, setSplitAmt2] = useState('');
+  const [splitMode2, setSplitMode2] = useState<PaymentProofMethod>('GCASH');
+  const [splitDate2, setSplitDate2] = useState(() => formatTodayShort());
+  const [savingSplit, setSavingSplit] = useState(false);
+
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -130,7 +174,11 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
     }
     setConfirmDelete(false);
     setConfirmDeleteReceiptId(null);
+    setConfirmDeletePaymentId(null);
+    setSplitOpen(false);
     setAddPaymentInput('');
+    setAddPaymentNote('');
+    setAddPaymentDate(formatTodayShort());
     setReceiptLabel('');
     setStagedReceipts([]);
     if (editingOrder) {
@@ -145,6 +193,7 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
       setAmountPaid(String(editingOrder.amountPaid));
       setDatePaid(editingOrder.datePaid);
       setPaymentMethod(editingOrder.paymentMethod || 'CASH');
+      setAddPaymentMode(editingOrder.paymentMethod === 'CASH' ? 'GCASH' : 'CASH');
       setTransferredStatus(editingOrder.transferredStatus);
       setNotes(editingOrder.notes);
       setContactEmail(editingOrder.contactEmail);
@@ -160,11 +209,26 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
       setAmountPaid('0');
       setDatePaid('');
       setPaymentMethod('CASH');
+      setAddPaymentMode('CASH');
       setTransferredStatus('');
       setNotes('');
       setContactEmail('');
     }
   }, [open, editingOrder]);
+
+  // Keep live amountPaid synced whenever split/installment payment entries change
+  const hasSplitEntries = Boolean(editingOrder && paymentEntries.length > 0);
+  const entriesTotal = useMemo(
+    () =>
+      Math.round(paymentEntries.reduce((s, p) => s + p.amount, 0) * 100) / 100,
+    [paymentEntries]
+  );
+
+  useEffect(() => {
+    if (hasSplitEntries && editingOrder) {
+      setAmountPaid(String(entriesTotal));
+    }
+  }, [hasSplitEntries, entriesTotal, editingOrder]);
 
   useEffect(() => {
     if (!open || !editingOrder || !onSubscribeReceipts) {
@@ -208,13 +272,86 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
     }
   };
 
-  const handleAddPartialPayment = (amount: number) => {
+  const handleAddPartialPayment = async (amount: number) => {
     if (!Number.isFinite(amount) || amount <= 0) return;
+    if (editingOrder && onAddPayment) {
+      setSavingPayment(true);
+      try {
+        await onAddPayment({
+          orderId: editingOrder.id,
+          amount: Math.round(amount * 100) / 100,
+          paymentMethod: addPaymentMode,
+          datePaid: addPaymentDate.trim() || formatTodayShort(),
+          notes: addPaymentNote.trim(),
+        });
+        setAddPaymentInput('');
+        setAddPaymentNote('');
+        onToast(
+          `Added ${formatPHP(amount)} (${addPaymentMode}) payment entry`
+        );
+      } catch (err) {
+        onToast(
+          err instanceof Error ? err.message : 'Failed to record payment entry'
+        );
+      } finally {
+        setSavingPayment(false);
+      }
+      return;
+    }
+
     const next = Math.round((parsedPaid + amount) * 100) / 100;
     setAmountPaid(String(next));
     const methodLabel = paymentMethod || 'CASH';
     setDatePaid(`${formatTodayShort()} ${methodLabel}`);
     setAddPaymentInput('');
+  };
+
+  const handleOpenSplit = () => {
+    const base = Math.max(0, editingOrder?.amountPaid ?? parsedPaid);
+    const half = Math.round((base / 2) * 100) / 100;
+    const rest = Math.round((base - half) * 100) / 100;
+    setSplitAmt1(String(half));
+    setSplitMode1('CASH');
+    setSplitDate1('Previous week');
+    setSplitAmt2(String(rest));
+    setSplitMode2('GCASH');
+    setSplitDate2(formatTodayShort());
+    setSplitOpen(true);
+  };
+
+  const handleSaveSplit = async () => {
+    if (!editingOrder || !onSplitPayment) return;
+    const a1 = parseFloat(splitAmt1) || 0;
+    const a2 = parseFloat(splitAmt2) || 0;
+    if (a1 <= 0 || a2 <= 0) {
+      onToast('Both split payment amounts must be greater than 0');
+      return;
+    }
+    setSavingSplit(true);
+    try {
+      await onSplitPayment(editingOrder.id, [
+        {
+          amount: a1,
+          paymentMethod: splitMode1,
+          datePaid: splitDate1.trim() || '1st payment',
+          notes: 'Split payment 1',
+        },
+        {
+          amount: a2,
+          paymentMethod: splitMode2,
+          datePaid: splitDate2.trim() || formatTodayShort(),
+          notes: 'Split payment 2',
+        },
+      ]);
+      setSplitOpen(false);
+      onToast(
+        `Split into ${formatPHP(a1)} ${splitMode1} + ${formatPHP(a2)} ${splitMode2}`
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Failed to split payment');
+    } finally {
+      setSavingSplit(false);
+    }
   };
 
   const handleCopyReminder = async () => {
@@ -621,21 +758,22 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
 
           <hr className="border-slate-200" />
 
-          {/* Section 3: Payment Logging */}
+          {/* Section 3: Payment Logging (Supports Split / Installment Entries) */}
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-900">
-                Payment Record
+                Payment Record (Installment / Split)
               </span>
               {previewBalance > 0.009 ? (
                 <button
                   type="button"
+                  disabled={savingPayment}
                   onClick={() => handleAddPartialPayment(previewBalance)}
-                  className="text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+                  className="text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer disabled:opacity-50"
                 >
                   Pay Remaining ({formatPHP(previewBalance)})
                 </button>
-              ) : previewBalance < -0.009 ? (
+              ) : previewBalance < -0.009 && !hasSplitEntries ? (
                 <button
                   type="button"
                   onClick={() => setAmountPaid(String(previewDue))}
@@ -646,52 +784,324 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
               ) : null}
             </div>
 
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                min={0}
-                step="any"
-                value={addPaymentInput}
-                onChange={(e) => setAddPaymentInput(e.target.value)}
-                placeholder="Add new payment (₱)"
-                className="flex-1 h-9 px-2.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
-              />
-              <button
-                type="button"
-                onClick={() =>
-                  handleAddPartialPayment(parseFloat(addPaymentInput) || 0)
-                }
-                className="h-9 px-3 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-              >
-                + Record Payment
-              </button>
-            </div>
+            {/* Individual Recorded Payment Entries */}
+            {editingOrder && paymentEntries.length > 0 && (
+              <div className="bg-[#F7F8FA] border border-slate-200 rounded-md overflow-hidden">
+                <div className="px-3 py-2 border-b border-slate-200 flex items-center justify-between text-[11px] font-semibold text-slate-700">
+                  <span>
+                    Recorded Payment Entries ({paymentEntries.length})
+                  </span>
+                  <span className="font-mono tabular-nums text-emerald-700">
+                    Total {formatPHP(entriesTotal)}
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-200">
+                  {paymentEntries.map((entry, idx) => (
+                    <div
+                      key={entry.id}
+                      className="px-3 py-2 flex items-center justify-between gap-2 text-xs bg-white"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-mono text-[11px] text-slate-400">
+                            #{idx + 1}
+                          </span>
+                          <span className="font-mono tabular-nums font-semibold text-emerald-700">
+                            {formatPHP(entry.amount)}
+                          </span>
+                          <span className="font-medium text-slate-900">
+                            {entry.paymentMethod}
+                          </span>
+                          {entry.datePaid && (
+                            <span className="text-[11px] text-slate-500">
+                              · {entry.datePaid}
+                            </span>
+                          )}
+                        </div>
+                        {(entry.notes || entry.referenceNo) && (
+                          <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                            {[
+                              entry.notes,
+                              entry.referenceNo ? `Ref ${entry.referenceNo}` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        )}
+                      </div>
+                      {onDeletePayment && (
+                        confirmDeletePaymentId === entry.id ? (
+                          <span className="inline-flex items-center gap-1.5 text-[11px] shrink-0">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await onDeletePayment(entry.id);
+                                setConfirmDeletePaymentId(null);
+                                onToast('Payment entry removed');
+                              }}
+                              className="text-red-700 font-semibold hover:underline cursor-pointer"
+                            >
+                              Yes
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeletePaymentId(null)}
+                              className="text-slate-500 hover:underline cursor-pointer"
+                            >
+                              No
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeletePaymentId(entry.id)}
+                            className="p-1 text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                            aria-label="Delete payment entry"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* One-click Split Helper for existing flat payments (e.g. ₱450 -> ₱225 CASH + ₱225 GCASH) */}
+            {editingOrder &&
+              onSplitPayment &&
+              paymentEntries.length === 0 &&
+              editingOrder.amountPaid > 0.009 && (
+                <div className="bg-amber-50/70 border border-amber-200 rounded-md p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[11px] text-amber-900">
+                      Currently recorded as single{' '}
+                      <strong className="font-mono">
+                        {formatPHP(editingOrder.amountPaid)}
+                      </strong>{' '}
+                      {editingOrder.paymentMethod || 'payment'}. Paid in 2 parts (e.g. Cash + GCash)?
+                    </div>
+                    {!splitOpen && (
+                      <button
+                        type="button"
+                        onClick={handleOpenSplit}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <Split className="w-3 h-3" />
+                        Split Payment
+                      </button>
+                    )}
+                  </div>
+
+                  {splitOpen && (
+                    <div className="space-y-2 pt-1 border-t border-amber-200">
+                      <div className="grid grid-cols-12 gap-2">
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={splitAmt1}
+                          onChange={(e) => setSplitAmt1(e.target.value)}
+                          placeholder="₱ Part 1"
+                          className="col-span-4 h-8 px-2 text-xs font-mono bg-white border border-slate-300 rounded"
+                        />
+                        <select
+                          value={splitMode1}
+                          onChange={(e) =>
+                            setSplitMode1(e.target.value as PaymentProofMethod)
+                          }
+                          className="col-span-4 h-8 px-2 text-xs bg-white border border-slate-300 rounded"
+                        >
+                          <option value="CASH">CASH</option>
+                          <option value="GCASH">GCASH</option>
+                          <option value="BANK">BANK</option>
+                          <option value="OTHER">OTHER</option>
+                        </select>
+                        <input
+                          type="text"
+                          value={splitDate1}
+                          onChange={(e) => setSplitDate1(e.target.value)}
+                          placeholder="Date 1"
+                          className="col-span-4 h-8 px-2 text-xs bg-white border border-slate-300 rounded"
+                        />
+                      </div>
+                      <div className="grid grid-cols-12 gap-2">
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={splitAmt2}
+                          onChange={(e) => setSplitAmt2(e.target.value)}
+                          placeholder="₱ Part 2"
+                          className="col-span-4 h-8 px-2 text-xs font-mono bg-white border border-slate-300 rounded"
+                        />
+                        <select
+                          value={splitMode2}
+                          onChange={(e) =>
+                            setSplitMode2(e.target.value as PaymentProofMethod)
+                          }
+                          className="col-span-4 h-8 px-2 text-xs bg-white border border-slate-300 rounded"
+                        >
+                          <option value="CASH">CASH</option>
+                          <option value="GCASH">GCASH</option>
+                          <option value="BANK">BANK</option>
+                          <option value="OTHER">OTHER</option>
+                        </select>
+                        <input
+                          type="text"
+                          value={splitDate2}
+                          onChange={(e) => setSplitDate2(e.target.value)}
+                          placeholder="Date 2"
+                          className="col-span-4 h-8 px-2 text-xs bg-white border border-slate-300 rounded"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <span className="text-[11px] font-mono tabular-nums text-amber-900">
+                          Sum:{' '}
+                          {formatPHP(
+                            (parseFloat(splitAmt1) || 0) +
+                              (parseFloat(splitAmt2) || 0)
+                          )}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setSplitOpen(false)}
+                            className="px-2.5 py-1 text-[11px] font-medium text-slate-600 bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingSplit}
+                            onClick={handleSaveSplit}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded cursor-pointer disabled:opacity-50"
+                          >
+                            {savingSplit ? 'Saving...' : 'Save Split'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+            {/* Add New Separate Payment Entry */}
+            {editingOrder && onAddPayment ? (
+              <div className="bg-white border border-slate-200 rounded-md p-3 space-y-2">
+                <div className="text-[11px] font-medium text-slate-600">
+                  Add Separate Payment Entry (keeps previous payments intact)
+                </div>
+                <div className="grid grid-cols-12 gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={addPaymentInput}
+                    onChange={(e) => setAddPaymentInput(e.target.value)}
+                    placeholder="Amount (₱)"
+                    className="col-span-4 h-9 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+                  />
+                  <select
+                    value={addPaymentMode}
+                    onChange={(e) =>
+                      setAddPaymentMode(e.target.value as PaymentProofMethod)
+                    }
+                    className="col-span-4 h-9 px-2 text-xs bg-white border border-slate-300 rounded-md"
+                  >
+                    <option value="CASH">CASH</option>
+                    <option value="GCASH">GCASH</option>
+                    <option value="BANK">BANK</option>
+                    <option value="OTHER">OTHER</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={addPaymentDate}
+                    onChange={(e) => setAddPaymentDate(e.target.value)}
+                    placeholder="Date"
+                    className="col-span-4 h-9 px-2 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={addPaymentNote}
+                    onChange={(e) => setAddPaymentNote(e.target.value)}
+                    placeholder="Optional note / Ref # (e.g. 2nd installment)"
+                    className="flex-1 h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-md"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingPayment}
+                    onClick={() =>
+                      handleAddPartialPayment(parseFloat(addPaymentInput) || 0)
+                    }
+                    className="h-9 px-3 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  >
+                    {savingPayment ? 'Saving...' : '+ Add Entry'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  step="any"
+                  value={addPaymentInput}
+                  onChange={(e) => setAddPaymentInput(e.target.value)}
+                  placeholder="Add new payment (₱)"
+                  className="flex-1 h-9 px-2.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleAddPartialPayment(parseFloat(addPaymentInput) || 0)
+                  }
+                  className="h-9 px-3 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  + Record Payment
+                </button>
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs text-slate-600 mb-1">
                   Total Amount Paid (₱)
+                  {hasSplitEntries && (
+                    <span className="text-[10px] text-slate-400 ml-1">
+                      (auto-sum)
+                    </span>
+                  )}
                 </label>
                 <input
                   type="number"
                   min={0}
                   max={100000}
                   step="any"
+                  readOnly={hasSplitEntries}
                   value={amountPaid}
                   onChange={(e) => setAmountPaid(e.target.value)}
-                  className="w-full h-9 px-2.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+                  className={`w-full h-9 px-2.5 text-sm font-mono tabular-nums border border-slate-300 rounded-md ${
+                    hasSplitEntries ? 'bg-[#F7F8FA] text-slate-600' : 'bg-white'
+                  }`}
                 />
               </div>
               <div>
                 <label className="block text-xs text-slate-600 mb-1">
-                  Payment Mode
+                  {hasSplitEntries ? 'Latest Mode' : 'Payment Mode'}
                 </label>
                 <select
                   value={paymentMethod}
+                  disabled={hasSplitEntries}
                   onChange={(e) =>
                     setPaymentMethod(e.target.value as PaymentMethod)
                   }
-                  className="w-full h-9 px-2.5 text-sm bg-white border border-slate-300 rounded-md"
+                  className={`w-full h-9 px-2.5 text-sm border border-slate-300 rounded-md ${
+                    hasSplitEntries ? 'bg-[#F7F8FA] text-slate-600' : 'bg-white'
+                  }`}
                 >
                   <option value="">None</option>
                   <option value="CASH">CASH</option>

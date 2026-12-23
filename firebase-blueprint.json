@@ -313,6 +313,83 @@
         "ownerId", "orderId", "label", "paymentMethod",
         "source", "receiptDataUrl", "createdAt"
       ]
+    },
+    "MoneyTransfer": {
+      "title": "MoneyTransfer",
+      "description": "Admin-only record of cashouts, account transfers, supplier deposits, and expenses derived from jersey funds.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "transferType": {
+          "type": "string",
+          "enum": ["cashout", "transfer", "supplier_payment", "expense"],
+          "maxLength": 24
+        },
+        "amount": { "type": "number" },
+        "fromAccount": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "toDestination": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "dateLabel": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "transferType", "amount", "fromAccount",
+        "toDestination", "dateLabel", "notes", "createdAt"
+      ]
+    },
+    "SupplierShare": {
+      "title": "SupplierShare",
+      "description": "Zero-price jersey production list snapshot shared with the jersey manufacturer via secret guest access code. Contains NO prices, payments, balances, or emails.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "eventTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "enabled": { "type": "boolean" },
+        "items": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "label", "eventTitle", "enabled", "items", "updatedAt"]
+    },
+    "OrderPayment": {
+      "title": "OrderPayment",
+      "description": "Admin-only individual installment/split payment audit entry linked to an order (e.g. ₱225 CASH + ₱225 GCASH).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "amount": { "type": "number" },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["GCASH", "BANK", "CASH", "OTHER"],
+          "maxLength": 16
+        },
+        "datePaid": { "type": "string", "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "referenceNo": { "type": "string", "maxLength": 80 },
+        "proofId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "orderId", "amount", "paymentMethod",
+        "datePaid", "notes", "referenceNo", "proofId", "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -351,6 +428,18 @@
     "/orderReceipts/{receiptId}": {
       "schema": { "$ref": "#/entities/OrderReceipt" },
       "description": "Admin-only receipt photos (uploaded or camera-captured) attached to individual jersey orders."
+    },
+    "/moneyTransfers/{transferId}": {
+      "schema": { "$ref": "#/entities/MoneyTransfer" },
+      "description": "Admin-only ledger of cashouts, transfers, supplier payments, and expenses."
+    },
+    "/supplierShares/{shareKey}": {
+      "schema": { "$ref": "#/entities/SupplierShare" },
+      "description": "Zero-price jersey maker guest roster accessible only by exact secret share code (no list)."
+    },
+    "/orderPayments/{paymentId}": {
+      "schema": { "$ref": "#/entities/OrderPayment" },
+      "description": "Admin-only split/installment payment audit entries linked to individual orders."
     }
   }
 }

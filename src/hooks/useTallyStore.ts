@@ -5,6 +5,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
@@ -35,7 +36,10 @@ import {
   ComputedOrder,
   FIELD_LIMITS,
   JerseyOrder,
+  MoneyTransfer,
+  MoneyTransferType,
   OrderCategory,
+  OrderPaymentEntry,
   OrderReceipt,
   OrderReceiptSource,
   PaymentMethod,
@@ -46,12 +50,15 @@ import {
   ReminderChannel,
   ReminderLog,
   ReminderTemplateKey,
+  SupplierRosterItem,
+  SupplierShare,
   WorkspaceSettings,
 } from '../types';
 import {
   DEFAULT_SETTINGS,
   computeOrder,
   computeSummary,
+  formatPaymentSummaryLabel,
   formatTodayShort,
 } from '../utils/calculations';
 import { getSeedOrders } from '../data/seedData';
@@ -130,6 +137,57 @@ export interface OrderReceiptInput {
   receiptDataUrl: string;
 }
 
+export interface OrderPaymentInput {
+  orderId: string;
+  amount: number;
+  paymentMethod: PaymentProofMethod;
+  datePaid: string;
+  notes?: string;
+  referenceNo?: string;
+  proofId?: string;
+}
+
+export interface MoneyTransferInput {
+  transferType: MoneyTransferType;
+  amount: number;
+  fromAccount: string;
+  toDestination: string;
+  dateLabel: string;
+  notes: string;
+}
+
+export function generateSupplierCode(): string {
+  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = new Uint8Array(10);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = (Date.now() + i * 37) % 256;
+    }
+  }
+  let code = 'jersey-';
+  for (let i = 0; i < bytes.length; i++) {
+    code += alphabet[bytes[i] % alphabet.length];
+  }
+  return code;
+}
+
+function toSupplierRosterItems(orders: JerseyOrder[]): SupplierRosterItem[] {
+  return [...orders]
+    .sort((a, b) => a.seq - b.seq)
+    .map((o) => ({
+      seq: o.seq,
+      category: o.category,
+      fullName: o.fullName,
+      jerseyNumber: o.jerseyNumber,
+      isCaptain: Boolean(o.isCaptain),
+      isFaculty: Boolean(o.isFaculty),
+      orderDetails: o.orderDetails,
+      qty: o.qty,
+    }));
+}
+
 function toPublicTallyPayload(payload: {
   seq: number;
   category: OrderCategory;
@@ -187,6 +245,9 @@ export function useTallyStore() {
   const [adminOrders, setAdminOrders] = useState<JerseyOrder[]>([]);
   const [adminReminders, setAdminReminders] = useState<ReminderLog[]>([]);
   const [paymentProofs, setPaymentProofs] = useState<PaymentProof[]>([]);
+  const [orderPayments, setOrderPayments] = useState<OrderPaymentEntry[]>([]);
+  const [moneyTransfers, setMoneyTransfers] = useState<MoneyTransfer[]>([]);
+  const [supplierShare, setSupplierShare] = useState<SupplierShare | null>(null);
   const [sheetBackupConfig, setSheetBackupConfig] =
     useState<SheetBackupConfigData | null>(null);
   const [sheetBackupLoaded, setSheetBackupLoaded] = useState(false);
@@ -316,6 +377,9 @@ export function useTallyStore() {
     if (!authReady || !isAdminUser || !user) {
       setAdminOrders([]);
       setAdminReminders([]);
+      setOrderPayments([]);
+      setMoneyTransfers([]);
+      setSupplierShare(null);
       setSheetBackupConfig(null);
       setSheetBackupLoaded(false);
       setAdminLoading(false);
@@ -432,10 +496,101 @@ export function useTallyStore() {
       }
     );
 
+    const unsubTransfers = onSnapshot(
+      query(collection(db, 'moneyTransfers'), limit(300)),
+      (snap) => {
+        const docs: MoneyTransfer[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            ownerId: String(data.ownerId || ''),
+            transferType:
+              (data.transferType as MoneyTransferType) || 'transfer',
+            amount: Number(data.amount || 0),
+            fromAccount: String(data.fromAccount || ''),
+            toDestination: String(data.toDestination || ''),
+            dateLabel: String(data.dateLabel || ''),
+            notes: String(data.notes || ''),
+            createdAtMs: timestampToMs(data.createdAt),
+          };
+        });
+        docs.sort((a, b) => b.createdAtMs - a.createdAtMs);
+        setMoneyTransfers(docs);
+      },
+      () => {
+        // Non-blocking fallback while rules propagate
+      }
+    );
+
+    const unsubSupplierShares = onSnapshot(
+      query(collection(db, 'supplierShares'), limit(10)),
+      (snap) => {
+        if (snap.empty) {
+          setSupplierShare(null);
+          return;
+        }
+        const sorted = [...snap.docs].sort(
+          (a, b) =>
+            timestampToMs(b.data().updatedAt) -
+            timestampToMs(a.data().updatedAt)
+        );
+        const top = sorted[0];
+        const data = top.data();
+        setSupplierShare({
+          code: top.id,
+          ownerId: String(data.ownerId || ''),
+          label: String(data.label || 'Jersey Production List'),
+          eventTitle: String(data.eventTitle || 'Siglakas 2027'),
+          enabled: Boolean(data.enabled),
+          items: Array.isArray(data.items)
+            ? (data.items as SupplierRosterItem[])
+            : [],
+          updatedAtMs: timestampToMs(data.updatedAt),
+        });
+      },
+      () => {
+        // Non-blocking fallback while rules propagate
+      }
+    );
+
+    const unsubOrderPayments = onSnapshot(
+      query(collection(db, 'orderPayments'), limit(1000)),
+      (snap) => {
+        const docs: OrderPaymentEntry[] = snap.docs.map((d) => {
+          const data = d.data();
+          const rawMode = String(data.paymentMethod || 'CASH').toUpperCase();
+          const paymentMethod: PaymentProofMethod =
+            rawMode === 'GCASH' || rawMode === 'BANK' || rawMode === 'OTHER'
+              ? (rawMode as PaymentProofMethod)
+              : 'CASH';
+          return {
+            id: d.id,
+            ownerId: String(data.ownerId || ''),
+            orderId: String(data.orderId || ''),
+            amount: Number(data.amount || 0),
+            paymentMethod,
+            datePaid: String(data.datePaid || ''),
+            notes: String(data.notes || ''),
+            referenceNo: String(data.referenceNo || ''),
+            proofId: String(data.proofId || ''),
+            createdAtMs: timestampToMs(data.createdAt),
+          };
+        });
+        docs.sort((a, b) => a.createdAtMs - b.createdAtMs);
+        setOrderPayments(docs);
+      },
+      () => {
+        // Non-blocking fallback while rules propagate
+      }
+    );
+
     return () => {
       unsubOrders();
       unsubReminders();
       unsubSheetBackup();
+      unsubTransfers();
+      unsubSupplierShares();
+      unsubOrderPayments();
     };
   }, [authReady, isAdminUser, user]);
 
@@ -513,7 +668,10 @@ export function useTallyStore() {
     );
   }, [rawOrders, settings.jerseyPrice, settings.siglakasFee]);
 
-  const summary = useMemo(() => computeSummary(computedOrders), [computedOrders]);
+  const summary = useMemo(
+    () => computeSummary(computedOrders, isAdminUser ? orderPayments : undefined),
+    [computedOrders, isAdminUser, orderPayments]
+  );
 
   // Auth actions
   const signInBasic = useCallback(async (): Promise<User | null> => {
@@ -879,6 +1037,18 @@ export function useTallyStore() {
         } catch {
           // Non-fatal if rules are still propagating or none exist
         }
+        try {
+          const paymentsSnap = await getDocs(
+            query(
+              collection(db, 'orderPayments'),
+              where('orderId', '==', cleanOrderId),
+              limit(50)
+            )
+          );
+          paymentsSnap.docs.forEach((d) => batch.delete(d.ref));
+        } catch {
+          // Non-fatal if rules are still propagating or none exist
+        }
         await batch.commit();
         setUnsyncedSheetChanges((c) => c + 1);
       } catch (err) {
@@ -979,6 +1149,287 @@ export function useTallyStore() {
     [isAdminUser, user]
   );
 
+  // Admin-only: Add an individual split/installment payment entry (auto-preserves prior flat payment!)
+  const addOrderPayment = useCallback(
+    async (input: OrderPaymentInput): Promise<void> => {
+      if (!isAdminUser || !user) return;
+      const target = adminOrders.find((o) => o.id === input.orderId);
+      if (!target) return;
+      const amt = Math.round(clampNumber(input.amount, 0.01, FIELD_LIMITS.maxAmount) * 100) / 100;
+      const existingEntries = orderPayments.filter((p) => p.orderId === target.id);
+      const now = Date.now();
+      const cleanOrderId = sanitizeId(target.id);
+
+      const newDocs: { id: string; entry: OrderPaymentEntry }[] = [];
+
+      // Preserve any legacy flat amountPaid as its own first entry so nothing gets overwritten!
+      if (existingEntries.length === 0 && target.amountPaid > 0.009) {
+        const legacyMode: PaymentProofMethod =
+          target.paymentMethod === 'GCASH' ||
+          target.paymentMethod === 'BANK' ||
+          target.paymentMethod === 'OTHER'
+            ? target.paymentMethod
+            : 'CASH';
+        const legacyId = sanitizeId(`pay_${now - 1}_${Math.floor(Math.random() * 1000)}`);
+        newDocs.push({
+          id: legacyId,
+          entry: {
+            id: legacyId,
+            ownerId: user.uid,
+            orderId: cleanOrderId,
+            amount: Math.round(target.amountPaid * 100) / 100,
+            paymentMethod: legacyMode,
+            datePaid: clip(target.datePaid || 'Previous payment', FIELD_LIMITS.datePaid),
+            notes: 'Previous recorded payment',
+            referenceNo: '',
+            proofId: '',
+            createdAtMs: now - 1,
+          },
+        });
+      }
+
+      const newId = sanitizeId(`pay_${now}_${Math.floor(Math.random() * 10000)}`);
+      newDocs.push({
+        id: newId,
+        entry: {
+          id: newId,
+          ownerId: user.uid,
+          orderId: cleanOrderId,
+          amount: amt,
+          paymentMethod: input.paymentMethod,
+          datePaid: clip(input.datePaid || formatTodayShort(), FIELD_LIMITS.datePaid),
+          notes: clip(input.notes || '', 300),
+          referenceNo: clip(input.referenceNo || '', FIELD_LIMITS.referenceNo),
+          proofId: clip(input.proofId || '', 128),
+          createdAtMs: now,
+        },
+      });
+
+      const nextAllEntries = [...existingEntries, ...newDocs.map((d) => d.entry)];
+      const newTotalPaid =
+        Math.round(nextAllEntries.reduce((s, e) => s + e.amount, 0) * 100) / 100;
+      const summaryDate = formatPaymentSummaryLabel(nextAllEntries);
+
+      const mergedCore = {
+        seq: target.seq,
+        category: target.category,
+        fullName: target.fullName,
+        jerseyNumber: target.jerseyNumber || '-',
+        isCaptain: Boolean(target.isCaptain),
+        isFaculty: Boolean(target.isFaculty),
+        orderDetails: target.orderDetails || 'Pending Size / Number',
+        qty: target.qty,
+        hasSiglakasFee: Boolean(target.hasSiglakasFee),
+        amountPaid: clampNumber(newTotalPaid, 0, FIELD_LIMITS.maxAmount),
+        datePaid: clip(summaryDate, FIELD_LIMITS.datePaid),
+        paymentMethod: input.paymentMethod as PaymentMethod,
+        transferredStatus: target.transferredStatus,
+        notes: clip(
+          input.referenceNo && !target.notes.includes(input.referenceNo)
+            ? [target.notes, `Ref: ${input.referenceNo}`].filter(Boolean).join(' | ')
+            : target.notes,
+          FIELD_LIMITS.notes
+        ),
+        source: target.source,
+        isSyncedFromFillUp: Boolean(target.isSyncedFromFillUp),
+        auditFlag: '',
+      };
+
+      try {
+        const batch = writeBatch(db);
+        for (const item of newDocs) {
+          batch.set(doc(db, 'orderPayments', item.id), {
+            ownerId: user.uid,
+            orderId: cleanOrderId,
+            amount: item.entry.amount,
+            paymentMethod: item.entry.paymentMethod,
+            datePaid: item.entry.datePaid,
+            notes: item.entry.notes,
+            referenceNo: item.entry.referenceNo,
+            proofId: item.entry.proofId,
+            createdAt: serverTimestamp(),
+          });
+        }
+        batch.update(doc(db, 'orders', cleanOrderId), {
+          ...mergedCore,
+          contactEmail: target.contactEmail,
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(
+          doc(db, 'publicTally', cleanOrderId),
+          toPublicTallyPayload(mergedCore)
+        );
+        await batch.commit();
+        setUnsyncedSheetChanges((c) => c + 1);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `orderPayments/${cleanOrderId}`);
+      }
+    },
+    [isAdminUser, user, adminOrders, orderPayments]
+  );
+
+  // Admin-only: Split an existing flat payment (e.g. ₱450 GCASH -> ₱225 CASH + ₱225 GCASH) in one batch
+  const splitOrderPayment = useCallback(
+    async (
+      orderId: string,
+      parts: {
+        amount: number;
+        paymentMethod: PaymentProofMethod;
+        datePaid: string;
+        notes?: string;
+      }[]
+    ): Promise<void> => {
+      if (!isAdminUser || !user) return;
+      const target = adminOrders.find((o) => o.id === orderId);
+      if (!target) return;
+      const validParts = parts
+        .map((p) => ({
+          ...p,
+          amount: Math.round(clampNumber(p.amount, 0, FIELD_LIMITS.maxAmount) * 100) / 100,
+        }))
+        .filter((p) => p.amount > 0.009);
+      if (validParts.length === 0) return;
+
+      const cleanOrderId = sanitizeId(target.id);
+      const existingEntries = orderPayments.filter((p) => p.orderId === target.id);
+      const now = Date.now();
+
+      const createdEntries: OrderPaymentEntry[] = validParts.map((p, idx) => ({
+        id: sanitizeId(`pay_${now + idx}_${Math.floor(Math.random() * 10000)}`),
+        ownerId: user.uid,
+        orderId: cleanOrderId,
+        amount: p.amount,
+        paymentMethod: p.paymentMethod,
+        datePaid: clip(p.datePaid || formatTodayShort(), FIELD_LIMITS.datePaid),
+        notes: clip(p.notes || '', 300),
+        referenceNo: '',
+        proofId: '',
+        createdAtMs: now + idx,
+      }));
+
+      const newTotalPaid =
+        Math.round(createdEntries.reduce((s, e) => s + e.amount, 0) * 100) / 100;
+      const summaryDate = formatPaymentSummaryLabel(createdEntries);
+      const lastMode = createdEntries[createdEntries.length - 1].paymentMethod;
+
+      const mergedCore = {
+        seq: target.seq,
+        category: target.category,
+        fullName: target.fullName,
+        jerseyNumber: target.jerseyNumber || '-',
+        isCaptain: Boolean(target.isCaptain),
+        isFaculty: Boolean(target.isFaculty),
+        orderDetails: target.orderDetails || 'Pending Size / Number',
+        qty: target.qty,
+        hasSiglakasFee: Boolean(target.hasSiglakasFee),
+        amountPaid: clampNumber(newTotalPaid, 0, FIELD_LIMITS.maxAmount),
+        datePaid: clip(summaryDate, FIELD_LIMITS.datePaid),
+        paymentMethod: lastMode as PaymentMethod,
+        transferredStatus: target.transferredStatus,
+        notes: target.notes,
+        source: target.source,
+        isSyncedFromFillUp: Boolean(target.isSyncedFromFillUp),
+        auditFlag: '',
+      };
+
+      try {
+        const batch = writeBatch(db);
+        // Replace any old entries for this order cleanly
+        for (const old of existingEntries) {
+          batch.delete(doc(db, 'orderPayments', sanitizeId(old.id)));
+        }
+        for (const entry of createdEntries) {
+          batch.set(doc(db, 'orderPayments', entry.id), {
+            ownerId: user.uid,
+            orderId: cleanOrderId,
+            amount: entry.amount,
+            paymentMethod: entry.paymentMethod,
+            datePaid: entry.datePaid,
+            notes: entry.notes,
+            referenceNo: entry.referenceNo,
+            proofId: entry.proofId,
+            createdAt: serverTimestamp(),
+          });
+        }
+        batch.update(doc(db, 'orders', cleanOrderId), {
+          ...mergedCore,
+          contactEmail: target.contactEmail,
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(
+          doc(db, 'publicTally', cleanOrderId),
+          toPublicTallyPayload(mergedCore)
+        );
+        await batch.commit();
+        setUnsyncedSheetChanges((c) => c + 1);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `orderPayments/${cleanOrderId}`);
+      }
+    },
+    [isAdminUser, user, adminOrders, orderPayments]
+  );
+
+  // Admin-only: Delete a single payment entry and recompute parent order total
+  const deleteOrderPayment = useCallback(
+    async (paymentId: string): Promise<void> => {
+      if (!isAdminUser || !user) return;
+      const entry = orderPayments.find((p) => p.id === paymentId);
+      if (!entry) return;
+      const target = adminOrders.find((o) => o.id === entry.orderId);
+      const remaining = orderPayments.filter(
+        (p) => p.orderId === entry.orderId && p.id !== paymentId
+      );
+
+      try {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'orderPayments', sanitizeId(paymentId)));
+        if (target) {
+          const newTotalPaid =
+            Math.round(remaining.reduce((s, e) => s + e.amount, 0) * 100) / 100;
+          const summaryDate = formatPaymentSummaryLabel(remaining);
+          const lastMode: PaymentMethod =
+            remaining.length > 0
+              ? remaining[remaining.length - 1].paymentMethod
+              : '';
+          const mergedCore = {
+            seq: target.seq,
+            category: target.category,
+            fullName: target.fullName,
+            jerseyNumber: target.jerseyNumber || '-',
+            isCaptain: Boolean(target.isCaptain),
+            isFaculty: Boolean(target.isFaculty),
+            orderDetails: target.orderDetails || 'Pending Size / Number',
+            qty: target.qty,
+            hasSiglakasFee: Boolean(target.hasSiglakasFee),
+            amountPaid: clampNumber(newTotalPaid, 0, FIELD_LIMITS.maxAmount),
+            datePaid: clip(summaryDate, FIELD_LIMITS.datePaid),
+            paymentMethod: lastMode,
+            transferredStatus: target.transferredStatus,
+            notes: target.notes,
+            source: target.source,
+            isSyncedFromFillUp: Boolean(target.isSyncedFromFillUp),
+            auditFlag: target.auditFlag,
+          };
+          const cleanOrderId = sanitizeId(target.id);
+          batch.update(doc(db, 'orders', cleanOrderId), {
+            ...mergedCore,
+            contactEmail: target.contactEmail,
+            updatedAt: serverTimestamp(),
+          });
+          batch.set(
+            doc(db, 'publicTally', cleanOrderId),
+            toPublicTallyPayload(mergedCore)
+          );
+        }
+        await batch.commit();
+        setUnsyncedSheetChanges((c) => c + 1);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `orderPayments/${paymentId}`);
+      }
+    },
+    [isAdminUser, user, orderPayments, adminOrders]
+  );
+
   // Google-signed-in player: Submit payment receipt proof
   const submitPaymentProof = useCallback(
     async (input: PaymentProofInput): Promise<void> => {
@@ -1045,21 +1496,21 @@ export function useTallyStore() {
         if (status === 'Approved' && applyToOrder && matchedOrderId) {
           const target = adminOrders.find((o) => o.id === matchedOrderId);
           if (target) {
-            const newAmountPaid = Math.round(
-              (target.amountPaid + proof.amountSubmitted) * 100
-            ) / 100;
-            const dateNote = `${formatTodayShort()} ${proof.paymentMethod}`;
             const proofTag = proof.referenceNo
               ? `Receipt Ref: ${proof.referenceNo}`
               : `Receipt verified (${proof.paidDateTime})`;
-            await updateOrder(target.id, {
-              amountPaid: newAmountPaid,
+            await addOrderPayment({
+              orderId: target.id,
+              amount: proof.amountSubmitted,
               paymentMethod: proof.paymentMethod,
-              datePaid: dateNote,
-              contactEmail: target.contactEmail || proof.email,
-              notes: [target.notes, proofTag].filter(Boolean).join(' | '),
-              auditFlag: '',
+              datePaid: clip(proof.paidDateTime || formatTodayShort(), FIELD_LIMITS.datePaid),
+              notes: clip(proofTag, 300),
+              referenceNo: proof.referenceNo,
+              proofId: proof.id,
             });
+            if (!target.contactEmail && proof.email) {
+              await updateOrder(target.id, { contactEmail: proof.email });
+            }
           }
         }
       } catch (err) {
@@ -1070,7 +1521,7 @@ export function useTallyStore() {
         );
       }
     },
-    [isAdminUser, user, adminOrders, updateOrder]
+    [isAdminUser, user, adminOrders, addOrderPayment, updateOrder]
   );
 
   // Delete payment proof (admin or submitter while still Pending Review)
@@ -1281,6 +1732,172 @@ export function useTallyStore() {
     [isAdminUser, user, sheetBackupConfig]
   );
 
+  // Admin-only: Log cashout / transfer / supplier payment / expense
+  const addMoneyTransfer = useCallback(
+    async (input: MoneyTransferInput): Promise<void> => {
+      if (!isAdminUser || !user) return;
+      const id = sanitizeId(
+        `trn_${Date.now()}_${Math.floor(Math.random() * 10000)}`
+      );
+      try {
+        await setDoc(doc(db, 'moneyTransfers', id), {
+          ownerId: user.uid,
+          transferType: input.transferType,
+          amount: clampNumber(input.amount, 0.01, FIELD_LIMITS.maxTransferAmount),
+          fromAccount: clip(input.fromAccount || 'Cash on Hand', 80),
+          toDestination: clip(input.toDestination, 120),
+          dateLabel: clip(input.dateLabel || formatTodayShort(), 64),
+          notes: clip(input.notes, 400),
+          createdAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `moneyTransfers/${id}`);
+      }
+    },
+    [isAdminUser, user]
+  );
+
+  const deleteMoneyTransfer = useCallback(
+    async (transferId: string): Promise<void> => {
+      if (!isAdminUser || !user) return;
+      try {
+        await deleteDoc(doc(db, 'moneyTransfers', sanitizeId(transferId)));
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          OperationType.DELETE,
+          `moneyTransfers/${transferId}`
+        );
+      }
+    },
+    [isAdminUser, user]
+  );
+
+  // Admin-only: Create or update zero-price supplier guest access link
+  const saveSupplierShare = useCallback(
+    async (params: {
+      code: string;
+      label: string;
+      enabled: boolean;
+      previousCode?: string;
+    }): Promise<string> => {
+      if (!isAdminUser || !user) {
+        throw new Error('Admin sign-in required.');
+      }
+      const cleanCode = params.code
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, '');
+      if (cleanCode.length < 6) {
+        throw new Error(
+          'Guest access code must be at least 6 characters (letters, numbers, - or _).'
+        );
+      }
+      const items = toSupplierRosterItems(adminOrders);
+      const payload = {
+        ownerId: user.uid,
+        label: clip(params.label || 'Jersey Production List', 100),
+        eventTitle: clip(settings.eventTitle || 'Siglakas 2027', 120),
+        enabled: Boolean(params.enabled),
+        items,
+        updatedAt: serverTimestamp(),
+      };
+      try {
+        const ref = doc(db, 'supplierShares', cleanCode);
+        if (supplierShare && supplierShare.code === cleanCode) {
+          await updateDoc(ref, {
+            label: payload.label,
+            eventTitle: payload.eventTitle,
+            enabled: payload.enabled,
+            items: payload.items,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(ref, payload);
+        }
+        if (params.previousCode && params.previousCode !== cleanCode) {
+          await deleteDoc(doc(db, 'supplierShares', params.previousCode)).catch(
+            () => {}
+          );
+        }
+        return cleanCode;
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          OperationType.WRITE,
+          `supplierShares/${cleanCode}`
+        );
+      }
+    },
+    [isAdminUser, user, adminOrders, settings.eventTitle, supplierShare]
+  );
+
+  const revokeSupplierShare = useCallback(
+    async (code: string): Promise<void> => {
+      if (!isAdminUser || !user || !code) return;
+      try {
+        await deleteDoc(doc(db, 'supplierShares', sanitizeId(code)));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `supplierShares/${code}`);
+      }
+    },
+    [isAdminUser, user]
+  );
+
+  // Public guest lookup: fetches single doc by exact secret code (no list permission)
+  const fetchSupplierShareByCode = useCallback(
+    async (rawCode: string): Promise<SupplierShare | null> => {
+      const cleanCode = rawCode
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, '');
+      if (cleanCode.length < 6) return null;
+      const snap = await getDoc(doc(db, 'supplierShares', cleanCode));
+      if (!snap.exists()) return null;
+      const data = snap.data();
+      if (!data.enabled && !isAdminUser) return null;
+      return {
+        code: snap.id,
+        ownerId: String(data.ownerId || ''),
+        label: String(data.label || 'Jersey Production List'),
+        eventTitle: String(data.eventTitle || 'Siglakas 2027'),
+        enabled: Boolean(data.enabled),
+        items: Array.isArray(data.items)
+          ? (data.items as SupplierRosterItem[])
+          : [],
+        updatedAtMs: timestampToMs(data.updatedAt),
+      };
+    },
+    [isAdminUser]
+  );
+
+  // Auto-keep active zero-price supplier roster in sync when admin edits orders
+  useEffect(() => {
+    if (!isAdminUser || !user || !supplierShare || !supplierShare.enabled) {
+      return;
+    }
+    const items = toSupplierRosterItems(adminOrders);
+    const currentSignature = JSON.stringify(items);
+    const remoteSignature = JSON.stringify(supplierShare.items);
+    if (
+      currentSignature === remoteSignature &&
+      supplierShare.eventTitle === settings.eventTitle
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void updateDoc(doc(db, 'supplierShares', supplierShare.code), {
+        label: supplierShare.label,
+        eventTitle: clip(settings.eventTitle || 'Siglakas 2027', 120),
+        enabled: supplierShare.enabled,
+        items,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }, 1200);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdminUser, user, adminOrders, settings.eventTitle, supplierShare?.code, supplierShare?.enabled]);
+
   const pendingProofsCount = useMemo(
     () => paymentProofs.filter((p) => p.status === 'Pending Review').length,
     [paymentProofs]
@@ -1302,6 +1919,8 @@ export function useTallyStore() {
     reminders: adminReminders,
     paymentProofs,
     pendingProofsCount,
+    moneyTransfers,
+    supplierShare,
     gcashQr,
     sheetBackupConfig,
     sheetBackupLoaded,
@@ -1324,6 +1943,15 @@ export function useTallyStore() {
     subscribeOrderReceipts,
     addOrderReceipt,
     deleteOrderReceipt,
+    orderPayments,
+    addOrderPayment,
+    splitOrderPayment,
+    deleteOrderPayment,
+    addMoneyTransfer,
+    deleteMoneyTransfer,
+    saveSupplierShare,
+    revokeSupplierShare,
+    fetchSupplierShareByCode,
     submitPaymentProof,
     reviewPaymentProof,
     deletePaymentProof,

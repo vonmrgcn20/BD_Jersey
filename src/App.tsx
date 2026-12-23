@@ -15,10 +15,12 @@ import {
   ReceiptText,
   Settings,
   ShieldCheck,
+  Shirt,
   Upload,
+  Wallet,
   X,
 } from 'lucide-react';
-import { ComputedOrder } from './types';
+import { ComputedOrder, SupplierShare } from './types';
 import { OrderInput, useTallyStore } from './hooks/useTallyStore';
 import { exportAuditCsv } from './utils/csv';
 import { formatPHP, normalizeNameKey } from './utils/calculations';
@@ -29,6 +31,8 @@ import { PaymentProofsAdminView } from './components/PaymentProofsAdminView';
 import { FillUpFormView } from './components/FillUpFormView';
 import { RemindersView } from './components/RemindersView';
 import { SummaryView } from './components/SummaryView';
+import { CashflowView } from './components/CashflowView';
+import { SupplierRosterView } from './components/SupplierRosterView';
 import { SettingsView } from './components/SettingsView';
 import { OrderDrawer } from './components/OrderDrawer';
 import {
@@ -48,12 +52,19 @@ type NavView =
   | 'tally'
   | 'pay'
   | 'summary'
+  | 'cashflow'
   | 'fillup'
   | 'proofs'
   | 'reminders'
   | 'settings';
 
-const ADMIN_ONLY_VIEWS: NavView[] = ['fillup', 'proofs', 'reminders', 'settings'];
+const ADMIN_ONLY_VIEWS: NavView[] = [
+  'cashflow',
+  'fillup',
+  'proofs',
+  'reminders',
+  'settings',
+];
 
 const SHEET_CONFIG_STORAGE_PREFIX = 'siglakas_linked_sheets_';
 
@@ -96,6 +107,15 @@ export default function App() {
   const [confirmQuickPush, setConfirmQuickPush] = useState(false);
   const [quickPushing, setQuickPushing] = useState(false);
   const [isAutoSyncing, setIsAutoSyncing] = useState(false);
+
+  // Jersey maker guest mode (zero prices)
+  const [activeGuestShare, setActiveGuestShare] = useState<SupplierShare | null>(
+    null
+  );
+  const [guestLoading, setGuestLoading] = useState(false);
+  const [guestModalOpen, setGuestModalOpen] = useState(false);
+  const [guestCodeInput, setGuestCodeInput] = useState('');
+  const [guestError, setGuestError] = useState<string | null>(null);
 
   const [toast, setToast] = useState<string | null>(null);
   const showToast = useCallback((msg: string) => {
@@ -222,6 +242,40 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [toast]);
 
+  // Auto-open Jersey Maker Guest View when link contains ?guest=<code>
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('guest');
+    if (!code) return;
+    let cancelled = false;
+    setGuestLoading(true);
+    setGuestError(null);
+    void store
+      .fetchSupplierShareByCode(code)
+      .then((share) => {
+        if (cancelled) return;
+        if (share) {
+          setActiveGuestShare(share);
+        } else {
+          setGuestError('This guest access link is invalid or disabled.');
+          setGuestModalOpen(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setGuestError('Could not load guest list. Please check your code.');
+          setGuestModalOpen(true);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setGuestLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const navItems = useMemo(() => {
     const base: { id: NavView; label: string; icon: React.ReactNode }[] = [
       { id: 'home', label: 'Jersey Lineup', icon: <Home className="w-4 h-4" /> },
@@ -243,6 +297,11 @@ export default function App() {
     ];
     if (store.isAdminUser) {
       base.push(
+        {
+          id: 'cashflow',
+          label: 'Cashflow',
+          icon: <Wallet className="w-4 h-4" />,
+        },
         {
           id: 'proofs',
           label: 'Receipts',
@@ -608,6 +667,32 @@ export default function App() {
     sheetConfig.tallySpreadsheetId && sheetConfig.tallyTab
   );
 
+  if (guestLoading) {
+    return (
+      <div className="min-h-screen bg-[#F7F8FA] flex items-center justify-center p-6 text-xs text-slate-600">
+        Loading jersey production list...
+      </div>
+    );
+  }
+
+  if (activeGuestShare) {
+    return (
+      <SupplierRosterView
+        eventTitle={activeGuestShare.eventTitle}
+        label={activeGuestShare.label}
+        updatedAtMs={activeGuestShare.updatedAtMs}
+        items={activeGuestShare.items}
+        isGuestMode
+        onExitGuest={() => {
+          setActiveGuestShare(null);
+          if (window.location.search.includes('guest=')) {
+            window.history.replaceState({}, '', window.location.pathname);
+          }
+        }}
+      />
+    );
+  }
+
   const sidebarContent = (
     <div className="flex flex-col h-full bg-white border-r border-slate-200 w-[240px]">
       {/* Brand Wordmark */}
@@ -769,6 +854,17 @@ export default function App() {
               className="w-full text-[11px] font-medium text-slate-500 hover:text-emerald-700 text-center py-0.5 transition-colors cursor-pointer"
             >
               Organizer Sign-In (with Sheets Backup)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setGuestError(null);
+                setGuestModalOpen(true);
+              }}
+              className="w-full inline-flex items-center justify-center gap-1.5 text-[11px] font-medium text-slate-500 hover:text-slate-900 text-center py-0.5 transition-colors cursor-pointer"
+            >
+              <Shirt className="w-3 h-3" />
+              Jersey Maker Guest View
             </button>
           </div>
         )}
@@ -1084,6 +1180,24 @@ export default function App() {
                 />
               )}
 
+              {store.isAdminUser && activeView === 'cashflow' && (
+                <CashflowView
+                  orders={store.orders}
+                  orderPayments={store.orderPayments}
+                  summary={store.summary}
+                  transfers={store.moneyTransfers}
+                  onAddTransfer={store.addMoneyTransfer}
+                  onDeleteTransfer={store.deleteMoneyTransfer}
+                  onUpdateOrderTransferred={async (orderId, status) => {
+                    await store.updateOrder(orderId, {
+                      transferredStatus: status,
+                    });
+                  }}
+                  onSelectOrder={handleSelectOrder}
+                  onToast={showToast}
+                />
+              )}
+
               {store.isAdminUser && activeView === 'proofs' && (
                 <PaymentProofsAdminView
                   proofs={store.paymentProofs}
@@ -1140,6 +1254,14 @@ export default function App() {
                   onSyncAllPublicTally={store.syncAllToPublicTally}
                   onSaveGcashQr={store.saveGcashQr}
                   onRemoveGcashQr={store.removeGcashQr}
+                  supplierShare={store.supplierShare}
+                  onSaveSupplierShare={store.saveSupplierShare}
+                  onRevokeSupplierShare={store.revokeSupplierShare}
+                  onPreviewSupplierView={() => {
+                    if (store.supplierShare) {
+                      setActiveGuestShare(store.supplierShare);
+                    }
+                  }}
                   onUpdateSettings={store.updateSettings}
                   onToast={showToast}
                 />
@@ -1153,13 +1275,22 @@ export default function App() {
       {store.isAdminUser && (
         <OrderDrawer
           open={drawerOpen}
-          editingOrder={editingOrder}
+          editingOrder={
+            editingOrder
+              ? store.orders.find((o) => o.id === editingOrder.id) ?? editingOrder
+              : null
+          }
           existingOrders={store.orders}
           linkedProofs={
             editingOrder
               ? store.paymentProofs.filter(
                   (p) => p.matchedOrderId === editingOrder.id
                 )
+              : []
+          }
+          paymentEntries={
+            editingOrder
+              ? store.orderPayments.filter((p) => p.orderId === editingOrder.id)
               : []
           }
           jerseyPrice={store.settings.jerseyPrice}
@@ -1172,6 +1303,9 @@ export default function App() {
           onSubscribeReceipts={store.subscribeOrderReceipts}
           onAddReceipt={store.addOrderReceipt}
           onDeleteReceipt={store.deleteOrderReceipt}
+          onAddPayment={store.addOrderPayment}
+          onSplitPayment={store.splitOrderPayment}
+          onDeletePayment={store.deleteOrderPayment}
           onToast={showToast}
         />
       )}
@@ -1220,6 +1354,91 @@ export default function App() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Jersey Maker Guest Access Code Modal */}
+      {guestModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40"
+          onClick={() => setGuestModalOpen(false)}
+        >
+          <form
+            className="w-full max-w-sm bg-white border border-slate-200 rounded-lg p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setGuestError(null);
+              const trimmed = guestCodeInput.trim();
+              if (trimmed.length < 6) {
+                setGuestError('Enter the access code provided by the organizer.');
+                return;
+              }
+              try {
+                const share = await store.fetchSupplierShareByCode(trimmed);
+                if (!share) {
+                  setGuestError('Invalid or disabled guest access code.');
+                  return;
+                }
+                setGuestModalOpen(false);
+                setGuestCodeInput('');
+                setActiveGuestShare(share);
+              } catch {
+                setGuestError('Could not verify code. Please try again.');
+              }
+            }}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h4 className="text-base font-semibold text-slate-900">
+                  Jersey Maker Guest Access
+                </h4>
+                <p className="text-xs text-slate-500 mt-1">
+                  Enter the guest code from the organizer to view names, numbers, and sizes only (no prices).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGuestModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-900 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <input
+                type="text"
+                autoFocus
+                value={guestCodeInput}
+                onChange={(e) =>
+                  setGuestCodeInput(
+                    e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, '')
+                  )
+                }
+                placeholder="e.g. jersey-xxxxxx"
+                className="w-full h-10 px-3 text-sm font-mono bg-[#F7F8FA] border border-slate-300 rounded-md"
+              />
+              {guestError && (
+                <p className="text-xs text-red-700 mt-1.5">{guestError}</p>
+              )}
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setGuestModalOpen(false)}
+                className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md cursor-pointer"
+              >
+                Open Production List
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

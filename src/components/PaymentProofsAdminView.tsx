@@ -286,11 +286,15 @@ export const PaymentProofsAdminView: React.FC<PaymentProofsAdminViewProps> = ({
                             }
                             className="rounded border-slate-300 text-emerald-700"
                           />
-                          Add {formatPHP(proof.amountSubmitted)} to{' '}
+                          Record separate{' '}
+                          <span className="font-semibold text-slate-900">
+                            {proof.paymentMethod}
+                          </span>{' '}
+                          payment of {formatPHP(proof.amountSubmitted)} for{' '}
                           <span className="font-semibold text-slate-900">
                             {matchedOrder.fullName}
                           </span>{' '}
-                          (new paid total:{' '}
+                          (keeps previous payments separate · new total:{' '}
                           <span className="font-mono font-semibold text-emerald-700">
                             {formatPHP(
                               matchedOrder.amountPaid + proof.amountSubmitted

@@ -281,6 +281,61 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
+    function isValidTransferType(t) {
+      return t in ['cashout', 'transfer', 'supplier_payment', 'expense'];
+    }
+
+    function isValidMoneyTransfer(data) {
+      return data.keys().hasAll([
+        'ownerId', 'transferType', 'amount', 'fromAccount',
+        'toDestination', 'dateLabel', 'notes', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'ownerId', 'transferType', 'amount', 'fromAccount',
+        'toDestination', 'dateLabel', 'notes', 'createdAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.transferType is string && data.transferType.size() <= 24 && isValidTransferType(data.transferType)
+      && data.amount is number && data.amount > 0 && data.amount <= 1000000
+      && data.fromAccount is string && data.fromAccount.size() >= 1 && data.fromAccount.size() <= 80
+      && data.toDestination is string && data.toDestination.size() >= 1 && data.toDestination.size() <= 120
+      && data.dateLabel is string && data.dateLabel.size() >= 1 && data.dateLabel.size() <= 64
+      && data.notes is string && data.notes.size() <= 400
+      && data.createdAt is timestamp;
+    }
+
+    function isValidSupplierShare(data) {
+      return data.keys().hasAll([
+        'ownerId', 'label', 'eventTitle', 'enabled', 'items', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerId', 'label', 'eventTitle', 'enabled', 'items', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.label is string && data.label.size() >= 1 && data.label.size() <= 100
+      && data.eventTitle is string && data.eventTitle.size() >= 1 && data.eventTitle.size() <= 120
+      && data.enabled is bool
+      && data.items is list && data.items.size() <= 500
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderPayment(data) {
+      return data.keys().hasAll([
+        'ownerId', 'orderId', 'amount', 'paymentMethod',
+        'datePaid', 'notes', 'referenceNo', 'proofId', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'ownerId', 'orderId', 'amount', 'paymentMethod',
+        'datePaid', 'notes', 'referenceNo', 'proofId', 'createdAt'
+      ])
+      && isValidId(data.ownerId)
+      && isValidId(data.orderId)
+      && data.amount is number && data.amount > 0 && data.amount <= 100000
+      && data.paymentMethod is string && data.paymentMethod.size() <= 16 && isValidProofMethod(data.paymentMethod)
+      && data.datePaid is string && data.datePaid.size() <= 64
+      && data.notes is string && data.notes.size() <= 300
+      && data.referenceNo is string && data.referenceNo.size() <= 80
+      && data.proofId is string && data.proofId.size() <= 128
+      && data.createdAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // Server-managed admin roster
@@ -481,6 +536,71 @@ service cloud.firestore {
       allow update: if false;
 
       allow delete: if isAdmin() && isValidId(receiptId);
+    }
+
+    // Admin-only money transfer, cashout & supplier payment ledger
+    match /moneyTransfers/{transferId} {
+      allow get: if isAdmin() && isValidId(transferId);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(transferId)
+        && isValidMoneyTransfer(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isAdmin() && isValidId(transferId);
+    }
+
+    // Admin-only per-order split/installment payment audit entries
+    match /orderPayments/{paymentId} {
+      allow get: if isAdmin() && isValidId(paymentId);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(paymentId)
+        && isValidOrderPayment(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(paymentId)
+        && isValidOrderPayment(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().orderId == existing().orderId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'amount', 'paymentMethod', 'datePaid', 'notes', 'referenceNo'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(paymentId);
+    }
+
+    // Zero-price jersey maker guest roster (no list — must know exact shareKey >= 6 chars)
+    match /supplierShares/{shareKey} {
+      allow get: if isValidId(shareKey) && shareKey.size() >= 6 && (isAdmin() || existing().enabled == true);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(shareKey)
+        && shareKey.size() >= 6
+        && isValidSupplierShare(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(shareKey)
+        && shareKey.size() >= 6
+        && isValidSupplierShare(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'label', 'eventTitle', 'enabled', 'items', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(shareKey);
     }
   }
 }
