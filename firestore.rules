@@ -260,6 +260,27 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidReceiptSource(src) {
+      return src in ['upload', 'camera'];
+    }
+
+    function isValidOrderReceipt(data) {
+      return data.keys().hasAll([
+        'ownerId', 'orderId', 'label', 'paymentMethod',
+        'source', 'receiptDataUrl', 'createdAt'
+      ]) && data.keys().hasOnly([
+        'ownerId', 'orderId', 'label', 'paymentMethod',
+        'source', 'receiptDataUrl', 'createdAt'
+      ])
+      && isValidId(data.ownerId)
+      && isValidId(data.orderId)
+      && data.label is string && data.label.size() <= 200
+      && data.paymentMethod is string && data.paymentMethod.size() <= 16 && isValidPaymentMethod(data.paymentMethod)
+      && data.source is string && data.source.size() <= 16 && isValidReceiptSource(data.source)
+      && isValidImageDataUrl(data.receiptDataUrl)
+      && data.createdAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // Server-managed admin roster
@@ -444,6 +465,22 @@ service cloud.firestore {
         ]);
 
       allow delete: if isAdmin() && isValidId(configId) && configId == 'sheets_backup';
+    }
+
+    // Admin-only per-entry payment receipts (uploaded image or camera photo)
+    match /orderReceipts/{receiptId} {
+      allow get: if isAdmin() && isValidId(receiptId);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(receiptId)
+        && isValidOrderReceipt(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isAdmin() && isValidId(receiptId);
     }
   }
 }

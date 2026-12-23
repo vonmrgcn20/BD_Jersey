@@ -3,7 +3,9 @@ import { User, onAuthStateChanged } from 'firebase/auth';
 import {
   Timestamp,
   collection,
+  deleteDoc,
   doc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -12,7 +14,6 @@ import {
   updateDoc,
   where,
   writeBatch,
-  deleteDoc,
 } from 'firebase/firestore';
 import {
   ADMIN_EMAIL,
@@ -35,6 +36,8 @@ import {
   FIELD_LIMITS,
   JerseyOrder,
   OrderCategory,
+  OrderReceipt,
+  OrderReceiptSource,
   PaymentMethod,
   PaymentProof,
   PaymentProofMethod,
@@ -117,6 +120,14 @@ export interface SheetBackupConfigData {
   lastTallySync: string;
   autoSyncEnabled: boolean;
   dismissedFillUpNames: string[];
+}
+
+export interface OrderReceiptInput {
+  orderId: string;
+  label: string;
+  paymentMethod: PaymentMethod;
+  source: OrderReceiptSource;
+  receiptDataUrl: string;
 }
 
 function toPublicTallyPayload(payload: {
@@ -656,13 +667,13 @@ export function useTallyStore() {
 
   // Admin-only: Add single order (writes /orders and mirrors /publicTally atomically)
   const addOrder = useCallback(
-    async (input: OrderInput): Promise<void> => {
-      if (!isAdminUser || !user) return;
+    async (input: OrderInput): Promise<string | undefined> => {
+      if (!isAdminUser || !user) return undefined;
       const maxSeq = adminOrders.reduce((m, o) => Math.max(m, o.seq), 0);
       const nextSeq = clampNumber(input.seq ?? maxSeq + 1, 1, 10000);
       const id = sanitizeId(`ord_${Date.now()}_${nextSeq}`);
       const cleanName = clip(input.fullName, FIELD_LIMITS.fullName);
-      if (!cleanName) return;
+      if (!cleanName) return undefined;
 
       const core = {
         seq: nextSeq,
@@ -702,6 +713,7 @@ export function useTallyStore() {
         batch.set(doc(db, 'publicTally', id), toPublicTallyPayload(core));
         await batch.commit();
         setUnsyncedSheetChanges((c) => c + 1);
+        return id;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `orders/${id}`);
       }
@@ -846,18 +858,122 @@ export function useTallyStore() {
     [isAdminUser, updateOrder]
   );
 
-  // Admin-only: Delete order (removes from both /orders and /publicTally)
+  // Admin-only: Delete order (removes from both /orders and /publicTally, plus any attached receipts)
   const deleteOrder = useCallback(
     async (id: string): Promise<void> => {
       if (!isAdminUser || !user) return;
       try {
+        const cleanOrderId = sanitizeId(id);
         const batch = writeBatch(db);
-        batch.delete(doc(db, 'orders', id));
-        batch.delete(doc(db, 'publicTally', id));
+        batch.delete(doc(db, 'orders', cleanOrderId));
+        batch.delete(doc(db, 'publicTally', cleanOrderId));
+        try {
+          const receiptsSnap = await getDocs(
+            query(
+              collection(db, 'orderReceipts'),
+              where('orderId', '==', cleanOrderId),
+              limit(30)
+            )
+          );
+          receiptsSnap.docs.forEach((d) => batch.delete(d.ref));
+        } catch {
+          // Non-fatal if rules are still propagating or none exist
+        }
         await batch.commit();
         setUnsyncedSheetChanges((c) => c + 1);
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `orders/${id}`);
+      }
+    },
+    [isAdminUser, user]
+  );
+
+  // Admin-only: Scoped live listener for receipts attached to a single player entry
+  const subscribeOrderReceipts = useCallback(
+    (
+      orderId: string,
+      onChange: (receipts: OrderReceipt[]) => void
+    ): (() => void) => {
+      if (!isAdminUser || !orderId) {
+        onChange([]);
+        return () => {};
+      }
+      const cleanOrderId = sanitizeId(orderId);
+      const q = query(
+        collection(db, 'orderReceipts'),
+        where('orderId', '==', cleanOrderId),
+        limit(30)
+      );
+      return onSnapshot(
+        q,
+        (snap) => {
+          const docs: OrderReceipt[] = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              id: d.id,
+              ownerId: String(data.ownerId || ''),
+              orderId: String(data.orderId || ''),
+              label: String(data.label || ''),
+              paymentMethod: (data.paymentMethod as PaymentMethod) || '',
+              source:
+                data.source === 'camera' ? 'camera' : 'upload',
+              receiptDataUrl: String(data.receiptDataUrl || ''),
+              createdAtMs: timestampToMs(data.createdAt),
+            };
+          });
+          docs.sort((a, b) => b.createdAtMs - a.createdAtMs);
+          onChange(docs);
+        },
+        () => {
+          onChange([]);
+        }
+      );
+    },
+    [isAdminUser]
+  );
+
+  // Admin-only: Save an uploaded or camera-captured receipt directly to a player entry
+  const addOrderReceipt = useCallback(
+    async (input: OrderReceiptInput): Promise<void> => {
+      if (!isAdminUser || !user) return;
+      const cleanOrderId = sanitizeId(input.orderId);
+      const id = sanitizeId(
+        `rec_${Date.now()}_${Math.floor(Math.random() * 10000)}`
+      );
+      const dataUrl = input.receiptDataUrl.trim();
+      if (dataUrl.length > FIELD_LIMITS.maxDataUrlChars) {
+        throw new Error('Receipt image is too large. Please try a smaller photo.');
+      }
+
+      try {
+        await setDoc(doc(db, 'orderReceipts', id), {
+          ownerId: user.uid,
+          orderId: cleanOrderId,
+          label: clip(input.label, FIELD_LIMITS.receiptLabel),
+          paymentMethod: input.paymentMethod,
+          source: input.source,
+          receiptDataUrl: dataUrl,
+          createdAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, `orderReceipts/${id}`);
+      }
+    },
+    [isAdminUser, user]
+  );
+
+  // Admin-only: Delete a receipt attached to a player entry
+  const deleteOrderReceipt = useCallback(
+    async (receiptId: string): Promise<void> => {
+      if (!isAdminUser || !user) return;
+      try {
+        await deleteDoc(doc(db, 'orderReceipts', sanitizeId(receiptId)));
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          OperationType.DELETE,
+          `orderReceipts/${receiptId}`
+        );
       }
     },
     [isAdminUser, user]
@@ -1205,6 +1321,9 @@ export function useTallyStore() {
     updateOrder,
     markOrderFullyPaid,
     deleteOrder,
+    subscribeOrderReceipts,
+    addOrderReceipt,
+    deleteOrderReceipt,
     submitPaymentProof,
     reviewPaymentProof,
     deletePaymentProof,

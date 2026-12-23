@@ -157,6 +157,19 @@ export interface PublicAsset {
   updatedAtMs: number;
 }
 
+export type OrderReceiptSource = 'upload' | 'camera';
+
+export interface OrderReceipt {
+  id: string;
+  ownerId: string;
+  orderId: string;
+  label: string;
+  paymentMethod: PaymentMethod;
+  source: OrderReceiptSource;
+  receiptDataUrl: string;
+  createdAtMs: number;
+}
+
 export const FIELD_LIMITS = {
   fullName: 160,
   surname: 80,
@@ -165,6 +178,7 @@ export const FIELD_LIMITS = {
   referenceNo: 80,
   paidDateTime: 64,
   adminNote: 300,
+  receiptLabel: 200,
   maxDataUrlChars: 340000,
   jerseyNumber: 16,
   orderDetails: 300,

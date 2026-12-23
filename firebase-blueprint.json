@@ -279,6 +279,40 @@
         "lastFillUpSync", "lastTallySync", "autoSyncEnabled",
         "dismissedFillUpNames", "updatedAt"
       ]
+    },
+    "OrderReceipt": {
+      "title": "OrderReceipt",
+      "description": "Admin-uploaded or camera-captured payment receipt image attached to a specific jersey order entry (admin-only, never exposed publicly).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "orderId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": { "type": "string", "maxLength": 200 },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["", "CASH", "BANK", "GCASH", "OTHER"],
+          "maxLength": 16
+        },
+        "source": {
+          "type": "string",
+          "enum": ["upload", "camera"],
+          "maxLength": 16
+        },
+        "receiptDataUrl": { "type": "string", "minLength": 30, "maxLength": 350000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "orderId", "label", "paymentMethod",
+        "source", "receiptDataUrl", "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -313,6 +347,10 @@
     "/adminConfigs/{configId}": {
       "schema": { "$ref": "#/entities/SheetBackupConfig" },
       "description": "Admin-only Google Sheets backup sync configuration persisted per organizer account (no secrets or tokens)."
+    },
+    "/orderReceipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/OrderReceipt" },
+      "description": "Admin-only receipt photos (uploaded or camera-captured) attached to individual jersey orders."
     }
   }
 }

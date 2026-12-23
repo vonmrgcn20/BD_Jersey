@@ -1,6 +1,6 @@
 {
   "name": "Siglakas Tally",
   "description": "Interactive jersey payment audit tally, magpasabay fill-up form, real-time balance calculator, and payment reminder tracker for Siglakas 2027.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

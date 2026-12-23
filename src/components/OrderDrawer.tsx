@@ -1,37 +1,61 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Camera,
   Check,
   Copy,
+  ImagePlus,
   Plus,
   Trash2,
   X,
+  ZoomIn,
 } from 'lucide-react';
 import {
   ComputedOrder,
+  FIELD_LIMITS,
   ORDER_CATEGORIES,
   OrderCategory,
+  OrderReceipt,
+  OrderReceiptSource,
   PaymentMethod,
+  PaymentProof,
 } from '../types';
-import { OrderInput } from '../hooks/useTallyStore';
+import { OrderInput, OrderReceiptInput } from '../hooks/useTallyStore';
 import {
   formatPHP,
   formatTodayShort,
   normalizeNameKey,
 } from '../utils/calculations';
+import { compressImageFile } from '../utils/image';
 import { buildSingleOrderMessage } from '../utils/templates';
+import { CameraCaptureModal } from './CameraCaptureModal';
+
+interface StagedReceipt {
+  tempId: string;
+  label: string;
+  paymentMethod: PaymentMethod;
+  source: OrderReceiptSource;
+  receiptDataUrl: string;
+}
 
 interface OrderDrawerProps {
   open: boolean;
   editingOrder: ComputedOrder | null;
   existingOrders: ComputedOrder[];
+  linkedProofs?: PaymentProof[];
   jerseyPrice: number;
   siglakasFee: number;
   eventTitle: string;
   paymentInstructions: string;
   onClose: () => void;
-  onSave: (input: OrderInput, editingId?: string) => Promise<void>;
+  onSave: (input: OrderInput, editingId?: string) => Promise<string | undefined>;
   onDelete?: (id: string) => Promise<void>;
+  onSubscribeReceipts?: (
+    orderId: string,
+    onChange: (receipts: OrderReceipt[]) => void
+  ) => () => void;
+  onAddReceipt?: (input: OrderReceiptInput) => Promise<void>;
+  onDeleteReceipt?: (receiptId: string) => Promise<void>;
   onToast: (msg: string) => void;
 }
 
@@ -47,6 +71,7 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
   open,
   editingOrder,
   existingOrders,
+  linkedProofs = [],
   jerseyPrice,
   siglakasFee,
   eventTitle,
@@ -54,6 +79,9 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
   onClose,
   onSave,
   onDelete,
+  onSubscribeReceipts,
+  onAddReceipt,
+  onDeleteReceipt,
   onToast,
 }) => {
   const [category, setCategory] = useState<OrderCategory>('Magpapasabay / Others');
@@ -74,14 +102,37 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  // Payment receipts (upload image / take camera photo)
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [receipts, setReceipts] = useState<OrderReceipt[]>([]);
+  const [stagedReceipts, setStagedReceipts] = useState<StagedReceipt[]>([]);
+  const [receiptLabel, setReceiptLabel] = useState('');
+  const [uploadingReceipt, setUploadingReceipt] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [zoomedImage, setZoomedImage] = useState<{
+    src: string;
+    title: string;
+  } | null>(null);
+  const [confirmDeleteReceiptId, setConfirmDeleteReceiptId] = useState<
+    string | null
+  >(null);
+
   // Quick jersey item builder
   const [builderType, setBuilderType] = useState(SHIRT_TYPES[0]);
   const [builderSize, setBuilderSize] = useState('M');
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setCameraOpen(false);
+      setZoomedImage(null);
+      setConfirmDeleteReceiptId(null);
+      return;
+    }
     setConfirmDelete(false);
+    setConfirmDeleteReceiptId(null);
     setAddPaymentInput('');
+    setReceiptLabel('');
+    setStagedReceipts([]);
     if (editingOrder) {
       setCategory(editingOrder.category);
       setFullName(editingOrder.fullName);
@@ -114,6 +165,14 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
       setContactEmail('');
     }
   }, [open, editingOrder]);
+
+  useEffect(() => {
+    if (!open || !editingOrder || !onSubscribeReceipts) {
+      setReceipts([]);
+      return;
+    }
+    return onSubscribeReceipts(editingOrder.id, setReceipts);
+  }, [open, editingOrder, onSubscribeReceipts]);
 
   // Detect matching existing player so we warn against double-charging the ₱70 fee
   const matchingExisting = useMemo(() => {
@@ -182,6 +241,73 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
     }
   };
 
+  const saveReceiptAsset = async (
+    dataUrl: string,
+    source: OrderReceiptSource
+  ) => {
+    const cleanLabel = receiptLabel.trim();
+    if (editingOrder && onAddReceipt) {
+      setUploadingReceipt(true);
+      try {
+        await onAddReceipt({
+          orderId: editingOrder.id,
+          label: cleanLabel,
+          paymentMethod: paymentMethod || '',
+          source,
+          receiptDataUrl: dataUrl,
+        });
+        setReceiptLabel('');
+        onToast(
+          source === 'camera'
+            ? `Receipt photo saved to ${editingOrder.fullName}`
+            : `Receipt image uploaded to ${editingOrder.fullName}`
+        );
+      } catch (err) {
+        onToast(
+          err instanceof Error ? err.message : 'Failed to save receipt image'
+        );
+      } finally {
+        setUploadingReceipt(false);
+      }
+      return;
+    }
+
+    setStagedReceipts((prev) => [
+      {
+        tempId: `tmp_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+        label: cleanLabel,
+        paymentMethod: paymentMethod || '',
+        source,
+        receiptDataUrl: dataUrl,
+      },
+      ...prev,
+    ]);
+    setReceiptLabel('');
+    onToast('Receipt attached — click Add Order to save');
+  };
+
+  const handleReceiptFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingReceipt(true);
+    try {
+      const compressed = await compressImageFile(file, {
+        maxDimension: 1280,
+        maxDataUrlChars: FIELD_LIMITS.maxDataUrlChars,
+        initialQuality: 0.78,
+      });
+      await saveReceiptAsset(compressed, 'upload');
+    } catch (err) {
+      onToast(
+        err instanceof Error ? err.message : 'Could not process selected image'
+      );
+      setUploadingReceipt(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fullName.trim()) {
@@ -190,7 +316,7 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
     }
     setSaving(true);
     try {
-      await onSave(
+      const savedId = await onSave(
         {
           category,
           fullName: fullName.trim(),
@@ -218,6 +344,19 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
         },
         editingOrder?.id
       );
+
+      if (!editingOrder && savedId && stagedReceipts.length > 0 && onAddReceipt) {
+        for (const sr of stagedReceipts) {
+          await onAddReceipt({
+            orderId: savedId,
+            label: sr.label,
+            paymentMethod: sr.paymentMethod,
+            source: sr.source,
+            receiptDataUrl: sr.receiptDataUrl,
+          });
+        }
+      }
+
       onToast(editingOrder ? 'Order updated' : 'New jersey order added');
       onClose();
     } finally {
@@ -620,6 +759,248 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
             </div>
           </div>
 
+          <hr className="border-slate-200" />
+
+          {/* Section 4: Payment Receipts (Upload Image or Camera Capture) */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-900">
+                Payment Receipts & Proof
+              </span>
+              <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                {editingOrder
+                  ? receipts.length + linkedProofs.length
+                  : stagedReceipts.length}{' '}
+                attached
+              </span>
+            </div>
+
+            <input
+              type="text"
+              value={receiptLabel}
+              onChange={(e) => setReceiptLabel(e.target.value)}
+              maxLength={FIELD_LIMITS.receiptLabel}
+              placeholder="Optional note (e.g. GCash to Marvhon, Cash at room)"
+              className="w-full h-9 px-2.5 text-xs bg-[#F7F8FA] border border-slate-300 rounded-md text-slate-900"
+            />
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleReceiptFileChange}
+              className="hidden"
+            />
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={uploadingReceipt}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center justify-center gap-1.5 h-9 px-3 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <ImagePlus className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                {uploadingReceipt ? 'Saving...' : 'Upload Image'}
+              </button>
+              <button
+                type="button"
+                disabled={uploadingReceipt}
+                onClick={() => setCameraOpen(true)}
+                className="inline-flex items-center justify-center gap-1.5 h-9 px-3 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                Take Photo
+              </button>
+            </div>
+
+            {/* Saved Receipts (Admin uploaded / camera captured) */}
+            {editingOrder && receipts.length > 0 && (
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                {receipts.map((rec) => (
+                  <div
+                    key={rec.id}
+                    className="border border-slate-200 rounded-md overflow-hidden bg-white"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setZoomedImage({
+                          src: rec.receiptDataUrl,
+                          title:
+                            rec.label ||
+                            `${rec.source === 'camera' ? 'Camera photo' : 'Uploaded receipt'} · ${rec.paymentMethod || 'Proof'}`,
+                        })
+                      }
+                      className="relative group block w-full h-28 bg-slate-100 overflow-hidden cursor-pointer"
+                    >
+                      <img
+                        src={rec.receiptDataUrl}
+                        alt={rec.label || 'Payment receipt'}
+                        className="w-full h-full object-cover"
+                      />
+                      <span className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/30 transition-colors flex items-center justify-center">
+                        <ZoomIn className="w-5 h-5 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+                      </span>
+                    </button>
+                    <div className="p-2 space-y-1">
+                      <div className="text-[11px] font-medium text-slate-900 truncate">
+                        {rec.label ||
+                          (rec.source === 'camera'
+                            ? 'Camera photo'
+                            : 'Uploaded receipt')}
+                      </div>
+                      <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500">
+                        <span className="truncate font-mono">
+                          {rec.paymentMethod || 'PROOF'} ·{' '}
+                          {new Date(rec.createdAtMs).toLocaleDateString('en-PH', {
+                            month: 'short',
+                            day: 'numeric',
+                          })}
+                        </span>
+                        {onDeleteReceipt &&
+                          (confirmDeleteReceiptId === rec.id ? (
+                            <span className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await onDeleteReceipt(rec.id);
+                                  setConfirmDeleteReceiptId(null);
+                                  onToast('Receipt removed');
+                                }}
+                                className="text-red-700 font-semibold hover:underline cursor-pointer"
+                              >
+                                Yes
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteReceiptId(null)}
+                                className="text-slate-500 hover:underline cursor-pointer"
+                              >
+                                No
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteReceiptId(rec.id)}
+                              className="text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                              aria-label="Delete receipt"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          ))}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Player-submitted receipts matched to this order */}
+            {editingOrder && linkedProofs.length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                <div className="text-[11px] font-medium text-slate-500">
+                  Submitted by player
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {linkedProofs.map((proof) => (
+                    <div
+                      key={proof.id}
+                      className="border border-blue-200 rounded-md overflow-hidden bg-blue-50/20"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setZoomedImage({
+                            src: proof.receiptDataUrl,
+                            title: `${proof.surname}, ${proof.firstName} · ${proof.paymentMethod} ${formatPHP(proof.amountSubmitted)}`,
+                          })
+                        }
+                        className="relative group block w-full h-24 bg-slate-100 overflow-hidden cursor-pointer"
+                      >
+                        <img
+                          src={proof.receiptDataUrl}
+                          alt="Player submitted payment receipt"
+                          className="w-full h-full object-cover"
+                        />
+                        <span className="absolute inset-0 bg-slate-900/0 group-hover:bg-slate-900/30 transition-colors flex items-center justify-center">
+                          <ZoomIn className="w-5 h-5 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+                        </span>
+                      </button>
+                      <div className="p-2">
+                        <div className="text-[11px] font-medium text-slate-900 truncate">
+                          {proof.paymentMethod} ·{' '}
+                          {formatPHP(proof.amountSubmitted)}
+                        </div>
+                        <div className="text-[10px] text-slate-500 truncate">
+                          {proof.paidDateTime} · {proof.status}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Staged receipts for a brand-new order */}
+            {!editingOrder && stagedReceipts.length > 0 && (
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                {stagedReceipts.map((sr) => (
+                  <div
+                    key={sr.tempId}
+                    className="border border-emerald-200 rounded-md overflow-hidden bg-emerald-50/20"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setZoomedImage({
+                          src: sr.receiptDataUrl,
+                          title: sr.label || 'Pending receipt',
+                        })
+                      }
+                      className="block w-full h-24 bg-slate-100 overflow-hidden cursor-pointer"
+                    >
+                      <img
+                        src={sr.receiptDataUrl}
+                        alt={sr.label || 'Staged receipt'}
+                        className="w-full h-full object-cover"
+                      />
+                    </button>
+                    <div className="p-2 flex items-center justify-between gap-1">
+                      <span className="text-[10px] text-slate-700 truncate">
+                        {sr.label ||
+                          (sr.source === 'camera'
+                            ? 'Camera photo'
+                            : 'Uploaded image')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setStagedReceipts((prev) =>
+                            prev.filter((item) => item.tempId !== sr.tempId)
+                          )
+                        }
+                        className="text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                        aria-label="Remove staged receipt"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {((editingOrder &&
+              receipts.length === 0 &&
+              linkedProofs.length === 0) ||
+              (!editingOrder && stagedReceipts.length === 0)) && (
+              <p className="text-[11px] text-slate-500">
+                Upload a GCash/bank screenshot or take a photo of cash/printed proof so you can verify where this player paid. Private to admin only.
+              </p>
+            )}
+          </div>
+
           {editingOrder && (
             <div className="pt-2 flex items-center justify-between gap-2">
               <button
@@ -688,6 +1069,50 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
           </button>
         </div>
       </div>
+
+      {/* In-app Live Camera Modal */}
+      <CameraCaptureModal
+        open={cameraOpen}
+        playerName={fullName.trim() || editingOrder?.fullName}
+        onClose={() => setCameraOpen(false)}
+        onCapture={(dataUrl) => {
+          void saveReceiptAsset(dataUrl, 'camera');
+        }}
+      />
+
+      {/* Receipt Lightbox Preview */}
+      {zoomedImage && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-900/80"
+          onClick={() => setZoomedImage(null)}
+        >
+          <div
+            className="max-w-2xl w-full bg-white rounded-lg overflow-hidden border border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-900 truncate">
+                {zoomedImage.title}
+              </div>
+              <button
+                type="button"
+                onClick={() => setZoomedImage(null)}
+                className="p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
+                aria-label="Close preview"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 bg-slate-100 flex items-center justify-center max-h-[75vh] overflow-auto">
+              <img
+                src={zoomedImage.src}
+                alt={zoomedImage.title}
+                className="max-w-full max-h-[70vh] object-contain rounded"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

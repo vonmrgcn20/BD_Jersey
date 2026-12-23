@@ -281,8 +281,8 @@ export default function App() {
   };
 
   const handleAddOrderWithSync = useCallback(
-    async (input: OrderInput) => {
-      await store.addOrder(input);
+    async (input: OrderInput): Promise<string | undefined> => {
+      const createdId = await store.addOrder(input);
       const addedKey = normalizeNameKey(input.fullName);
       if (addedKey) {
         handleSheetConfigChange((prev) => {
@@ -331,12 +331,16 @@ export default function App() {
           }
         }
       }
+      return createdId;
     },
     [store, handleSheetConfigChange, showToast]
   );
 
-  const handleSaveOrder = async (input: OrderInput, editingId?: string) => {
-    if (!store.isAdminUser) return;
+  const handleSaveOrder = async (
+    input: OrderInput,
+    editingId?: string
+  ): Promise<string | undefined> => {
+    if (!store.isAdminUser) return undefined;
     if (editingId) {
       const previous = ordersRef.current.find((o) => o.id === editingId);
       await store.updateOrder(editingId, input);
@@ -389,9 +393,9 @@ export default function App() {
           }
         }
       }
-    } else {
-      await handleAddOrderWithSync(input);
+      return editingId;
     }
+    return handleAddOrderWithSync(input);
   };
 
   const handleDeleteOrderWithSync = useCallback(
@@ -1099,7 +1103,9 @@ export default function App() {
                   isAutoSyncing={isAutoSyncing}
                   sheetConfig={sheetConfig}
                   onOpenSettings={() => setActiveView('settings')}
-                  onAddOrder={handleAddOrderWithSync}
+                  onAddOrder={async (input) => {
+                    await handleAddOrderWithSync(input);
+                  }}
                   onToast={showToast}
                 />
               )}
@@ -1149,6 +1155,13 @@ export default function App() {
           open={drawerOpen}
           editingOrder={editingOrder}
           existingOrders={store.orders}
+          linkedProofs={
+            editingOrder
+              ? store.paymentProofs.filter(
+                  (p) => p.matchedOrderId === editingOrder.id
+                )
+              : []
+          }
           jerseyPrice={store.settings.jerseyPrice}
           siglakasFee={store.settings.siglakasFee}
           eventTitle={store.settings.eventTitle}
@@ -1156,6 +1169,9 @@ export default function App() {
           onClose={() => setDrawerOpen(false)}
           onSave={handleSaveOrder}
           onDelete={handleDeleteOrderWithSync}
+          onSubscribeReceipts={store.subscribeOrderReceipts}
+          onAddReceipt={store.addOrderReceipt}
+          onDeleteReceipt={store.deleteOrderReceipt}
           onToast={showToast}
         />
       )}
