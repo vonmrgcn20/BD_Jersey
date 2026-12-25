@@ -78,3 +78,63 @@ export async function compressImageFile(
 
   return out;
 }
+
+export function extractImageFromClipboardData(
+  data: DataTransfer | null | undefined
+): File | null {
+  if (!data) return null;
+
+  if (data.items) {
+    for (let i = 0; i < data.items.length; i += 1) {
+      const item = data.items[i];
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) return file;
+      }
+    }
+  }
+
+  if (data.files) {
+    for (let i = 0; i < data.files.length; i += 1) {
+      const file = data.files[i];
+      if (file.type.startsWith('image/')) return file;
+    }
+  }
+
+  return null;
+}
+
+export async function readImageFromClipboardApi(): Promise<File> {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.clipboard ||
+    typeof navigator.clipboard.read !== 'function'
+  ) {
+    throw new Error(
+      'Direct clipboard button is not supported here. Please press Ctrl+V (or Cmd+V) to paste your image.'
+    );
+  }
+
+  let items: ClipboardItems;
+  try {
+    items = await navigator.clipboard.read();
+  } catch {
+    throw new Error(
+      'Clipboard access was blocked. Copy your screenshot and press Ctrl+V (or Cmd+V) to paste it.'
+    );
+  }
+
+  for (const item of items) {
+    const imgType = item.types.find((t) => t.startsWith('image/'));
+    if (imgType) {
+      const blob = await item.getType(imgType);
+      const ext = imgType.split('/')[1] || 'png';
+      return new File([blob], `pasted-receipt.${ext}`, { type: imgType });
+    }
+  }
+
+  throw new Error(
+    'No image found in your clipboard. Copy a screenshot first, then try pasting again.'
+  );
+}
+

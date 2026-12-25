@@ -76,7 +76,7 @@ export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
     <div className="space-y-6">
       {/* Hero Banner */}
       <section className="bg-white border border-slate-200 rounded-lg p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-        <div className="max-w-2xl space-y-3">
+        <div className="max-w-3xl space-y-3">
           <div className="inline-flex items-center gap-2 text-xs font-medium text-[#1D4ED8]">
             <ShieldCheck className="w-4 h-4 shrink-0" />
             <span>STI College Santa Rosa · Black Dragons · Transparent Payment Ledger</span>
@@ -105,22 +105,6 @@ export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
               View Live Payment Tally
             </button>
           </div>
-        </div>
-
-        {/* Unit Pricing Block */}
-        <div className="bg-[#F7F8FA] border border-slate-200 rounded-lg px-5 py-4 shrink-0 min-w-[220px] space-y-1.5">
-          <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-            Official Pricing
-          </div>
-          <div className="flex items-baseline gap-1.5">
-            <span className="text-2xl font-bold font-mono tabular-nums text-slate-900">
-              {formatPHP(settings.jerseyPrice + settings.siglakasFee)}
-            </span>
-            <span className="text-xs font-medium text-slate-500">/ pc</span>
-          </div>
-          <p className="text-[11px] text-slate-500 leading-snug pt-0.5">
-            Available in sizes XS – 3XL.
-          </p>
         </div>
       </section>
 
@@ -171,9 +155,6 @@ export const HomeShowcaseView: React.FC<HomeShowcaseViewProps> = ({
                   <p className="text-xs text-slate-500 mt-1 leading-relaxed">
                     {jersey.subtitle}
                   </p>
-                </div>
-                <div className="pt-2 text-xs font-mono tabular-nums font-semibold text-[#1D4ED8]">
-                  {formatPHP(settings.jerseyPrice + settings.siglakasFee)} / pc
                 </div>
               </div>
             </button>

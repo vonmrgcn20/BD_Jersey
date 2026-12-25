@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   CheckCircle2,
+  ClipboardPaste,
   Clock,
   ImagePlus,
   QrCode,
@@ -18,7 +19,11 @@ import {
   FIELD_LIMITS,
 } from '../types';
 import { PaymentProofInput } from '../hooks/useTallyStore';
-import { compressImageFile } from '../utils/image';
+import {
+  compressImageFile,
+  extractImageFromClipboardData,
+  readImageFromClipboardApi,
+} from '../utils/image';
 import { formatPHP } from '../utils/calculations';
 
 interface SubmitPaymentViewProps {
@@ -134,25 +139,63 @@ export const SubmitPaymentView: React.FC<SubmitPaymentViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.uid]);
 
+  const processReceiptFile = useCallback(
+    async (file: File, fromPaste = false) => {
+      setErrorMsg(null);
+      setProcessingImg(true);
+      try {
+        const compressed = await compressImageFile(file, {
+          maxDimension: 1000,
+          maxDataUrlChars: FIELD_LIMITS.maxDataUrlChars,
+          initialQuality: 0.72,
+        });
+        setReceiptDataUrl(compressed);
+        if (fromPaste) {
+          onToast('Receipt image pasted from clipboard!');
+        }
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'Unable to process image.'
+        );
+      } finally {
+        setProcessingImg(false);
+      }
+    },
+    [onToast]
+  );
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+    await processReceiptFile(file, false);
+  };
+
+  const handlePasteButtonClick = async () => {
     setErrorMsg(null);
-    setProcessingImg(true);
     try {
-      const compressed = await compressImageFile(file, {
-        maxDimension: 1000,
-        maxDataUrlChars: FIELD_LIMITS.maxDataUrlChars,
-        initialQuality: 0.72,
-      });
-      setReceiptDataUrl(compressed);
+      const file = await readImageFromClipboardApi();
+      await processReceiptFile(file, true);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to process image.');
-    } finally {
-      setProcessingImg(false);
-      e.target.value = '';
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Unable to read image from clipboard.'
+      );
     }
   };
+
+  useEffect(() => {
+    if (!user || !user.emailVerified) return;
+    const onWindowPaste = (e: ClipboardEvent) => {
+      const file = extractImageFromClipboardData(e.clipboardData);
+      if (!file) return;
+      e.preventDefault();
+      void processReceiptFile(file, true);
+    };
+    window.addEventListener('paste', onWindowPaste);
+    return () => window.removeEventListener('paste', onWindowPaste);
+  }, [user, processReceiptFile]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -468,13 +511,21 @@ export const SubmitPaymentView: React.FC<SubmitPaymentViewProps> = ({
                         <div className="text-slate-500">
                           Click thumbnail to preview before submitting.
                         </div>
-                        <div className="flex items-center gap-3 pt-1">
+                        <div className="flex flex-wrap items-center gap-3 pt-1">
                           <button
                             type="button"
                             onClick={() => fileRef.current?.click()}
                             className="text-[#1D4ED8] font-medium hover:underline cursor-pointer"
                           >
                             Replace
+                          </button>
+                          <button
+                            type="button"
+                            disabled={processingImg}
+                            onClick={handlePasteButtonClick}
+                            className="text-slate-700 font-medium hover:underline cursor-pointer disabled:opacity-50"
+                          >
+                            Paste new
                           </button>
                           <button
                             type="button"
@@ -487,22 +538,33 @@ export const SubmitPaymentView: React.FC<SubmitPaymentViewProps> = ({
                       </div>
                     </div>
                   ) : (
-                    <button
-                      type="button"
-                      disabled={processingImg}
-                      onClick={() => fileRef.current?.click()}
-                      className="w-full py-6 px-4 border border-dashed border-slate-300 bg-[#F7F8FA] hover:bg-slate-100 rounded-md flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer disabled:opacity-60"
-                    >
-                      <ImagePlus className="w-6 h-6 text-slate-500" />
-                      <span className="text-xs font-medium text-slate-800">
-                        {processingImg
-                          ? 'Compressing image...'
-                          : 'Click to upload GCash / Bank receipt image'}
-                      </span>
-                      <span className="text-[11px] text-slate-500">
-                        JPG, PNG, or WebP · Automatically compressed for fast upload
-                      </span>
-                    </button>
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        disabled={processingImg}
+                        onClick={() => fileRef.current?.click()}
+                        className="w-full py-6 px-4 border border-dashed border-slate-300 bg-[#F7F8FA] hover:bg-slate-100 rounded-md flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        <ImagePlus className="w-6 h-6 text-slate-500" />
+                        <span className="text-xs font-medium text-slate-800">
+                          {processingImg
+                            ? 'Compressing image...'
+                            : 'Click to upload or press Ctrl+V / Cmd+V to paste screenshot'}
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          JPG, PNG, or WebP · Automatically compressed for fast upload
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={processingImg}
+                        onClick={handlePasteButtonClick}
+                        className="inline-flex items-center justify-center gap-1.5 h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <ClipboardPaste className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                        Paste Image from Clipboard
+                      </button>
+                    </div>
                   )}
                 </div>
 

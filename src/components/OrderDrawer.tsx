@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Camera,
   Check,
+  ClipboardPaste,
   Copy,
   ImagePlus,
   Plus,
@@ -33,7 +34,11 @@ import {
   formatTodayShort,
   normalizeNameKey,
 } from '../utils/calculations';
-import { compressImageFile } from '../utils/image';
+import {
+  compressImageFile,
+  extractImageFromClipboardData,
+  readImageFromClipboardApi,
+} from '../utils/image';
 import { buildSingleOrderMessage } from '../utils/templates';
 import { CameraCaptureModal } from './CameraCaptureModal';
 
@@ -378,50 +383,76 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
     }
   };
 
-  const saveReceiptAsset = async (
-    dataUrl: string,
-    source: OrderReceiptSource
-  ) => {
-    const cleanLabel = receiptLabel.trim();
-    if (editingOrder && onAddReceipt) {
-      setUploadingReceipt(true);
-      try {
-        await onAddReceipt({
-          orderId: editingOrder.id,
+  const saveReceiptAsset = useCallback(
+    async (dataUrl: string, source: OrderReceiptSource, fromPaste = false) => {
+      const cleanLabel = receiptLabel.trim();
+      if (editingOrder && onAddReceipt) {
+        setUploadingReceipt(true);
+        try {
+          await onAddReceipt({
+            orderId: editingOrder.id,
+            label: cleanLabel,
+            paymentMethod: paymentMethod || '',
+            source,
+            receiptDataUrl: dataUrl,
+          });
+          setReceiptLabel('');
+          onToast(
+            fromPaste
+              ? `Pasted receipt saved to ${editingOrder.fullName}`
+              : source === 'camera'
+              ? `Receipt photo saved to ${editingOrder.fullName}`
+              : `Receipt image uploaded to ${editingOrder.fullName}`
+          );
+        } catch (err) {
+          onToast(
+            err instanceof Error ? err.message : 'Failed to save receipt image'
+          );
+        } finally {
+          setUploadingReceipt(false);
+        }
+        return;
+      }
+
+      setStagedReceipts((prev) => [
+        {
+          tempId: `tmp_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
           label: cleanLabel,
           paymentMethod: paymentMethod || '',
           source,
           receiptDataUrl: dataUrl,
+        },
+        ...prev,
+      ]);
+      setReceiptLabel('');
+      onToast(
+        fromPaste
+          ? 'Receipt pasted — click Add Order to save'
+          : 'Receipt attached — click Add Order to save'
+      );
+    },
+    [editingOrder, onAddReceipt, onToast, paymentMethod, receiptLabel]
+  );
+
+  const processReceiptFile = useCallback(
+    async (file: File, fromPaste = false) => {
+      setUploadingReceipt(true);
+      try {
+        const compressed = await compressImageFile(file, {
+          maxDimension: 1280,
+          maxDataUrlChars: FIELD_LIMITS.maxDataUrlChars,
+          initialQuality: 0.78,
         });
-        setReceiptLabel('');
-        onToast(
-          source === 'camera'
-            ? `Receipt photo saved to ${editingOrder.fullName}`
-            : `Receipt image uploaded to ${editingOrder.fullName}`
-        );
+        await saveReceiptAsset(compressed, 'upload', fromPaste);
       } catch (err) {
         onToast(
-          err instanceof Error ? err.message : 'Failed to save receipt image'
+          err instanceof Error ? err.message : 'Could not process selected image'
         );
-      } finally {
         setUploadingReceipt(false);
       }
-      return;
-    }
-
-    setStagedReceipts((prev) => [
-      {
-        tempId: `tmp_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
-        label: cleanLabel,
-        paymentMethod: paymentMethod || '',
-        source,
-        receiptDataUrl: dataUrl,
-      },
-      ...prev,
-    ]);
-    setReceiptLabel('');
-    onToast('Receipt attached — click Add Order to save');
-  };
+    },
+    [onToast, saveReceiptAsset]
+  );
 
   const handleReceiptFileChange = async (
     e: React.ChangeEvent<HTMLInputElement>
@@ -429,21 +460,33 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setUploadingReceipt(true);
+    await processReceiptFile(file, false);
+  };
+
+  const handlePasteReceiptClick = async () => {
     try {
-      const compressed = await compressImageFile(file, {
-        maxDimension: 1280,
-        maxDataUrlChars: FIELD_LIMITS.maxDataUrlChars,
-        initialQuality: 0.78,
-      });
-      await saveReceiptAsset(compressed, 'upload');
+      const file = await readImageFromClipboardApi();
+      await processReceiptFile(file, true);
     } catch (err) {
       onToast(
-        err instanceof Error ? err.message : 'Could not process selected image'
+        err instanceof Error
+          ? err.message
+          : 'Unable to read image from clipboard.'
       );
-      setUploadingReceipt(false);
     }
   };
+
+  useEffect(() => {
+    if (!open || cameraOpen) return;
+    const onWindowPaste = (e: ClipboardEvent) => {
+      const file = extractImageFromClipboardData(e.clipboardData);
+      if (!file) return;
+      e.preventDefault();
+      void processReceiptFile(file, true);
+    };
+    window.addEventListener('paste', onWindowPaste);
+    return () => window.removeEventListener('paste', onWindowPaste);
+  }, [open, cameraOpen, processReceiptFile]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1202,24 +1245,33 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
               className="hidden"
             />
 
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
                 disabled={uploadingReceipt}
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center justify-center gap-1.5 h-9 px-3 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-1.5 h-9 px-2.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
               >
-                <ImagePlus className="w-3.5 h-3.5 text-[#1D4ED8]" />
-                {uploadingReceipt ? 'Saving...' : 'Upload Image'}
+                <ImagePlus className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
+                {uploadingReceipt ? 'Saving...' : 'Upload'}
+              </button>
+              <button
+                type="button"
+                disabled={uploadingReceipt}
+                onClick={handlePasteReceiptClick}
+                className="inline-flex items-center justify-center gap-1.5 h-9 px-2.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                <ClipboardPaste className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                Paste
               </button>
               <button
                 type="button"
                 disabled={uploadingReceipt}
                 onClick={() => setCameraOpen(true)}
-                className="inline-flex items-center justify-center gap-1.5 h-9 px-3 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md transition-colors cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-1.5 h-9 px-2.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
               >
-                <Camera className="w-3.5 h-3.5" />
-                Take Photo
+                <Camera className="w-3.5 h-3.5 shrink-0" />
+                Camera
               </button>
             </div>
 
@@ -1406,7 +1458,7 @@ export const OrderDrawer: React.FC<OrderDrawerProps> = ({
               linkedProofs.length === 0) ||
               (!editingOrder && stagedReceipts.length === 0)) && (
               <p className="text-[11px] text-slate-500">
-                Upload a GCash/bank screenshot or take a photo of cash/printed proof so you can verify where this player paid. Private to admin only.
+                Upload a screenshot, press <strong className="font-semibold text-slate-700">Ctrl+V / Cmd+V</strong> (or tap Paste) from clipboard, or take a camera photo. Private to admin only.
               </p>
             )}
           </div>
